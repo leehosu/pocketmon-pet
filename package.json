@@ -15,6 +15,7 @@
     "generate:homebrew-cask": "node scripts/generate-homebrew-cask.mjs",
     "generate:pokegold-music": "node scripts/generate-pokegold-battle-music.mjs",
     "generate:pokegold-wild": "node scripts/generate-pokegold-story-wild.mjs",
+    "generate:pokegold-growth": "node scripts/generate-pokegold-growth.mjs",
     "generate:pokegold": "node scripts/generate-pokegold-anim-data.mjs",
     "capture:pokegold": "electron scripts/capture-pokegold-effects.mjs"
   },

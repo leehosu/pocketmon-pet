@@ -33,16 +33,22 @@ import {
   recordBattleVictory,
   wildBattleExperience,
 } from '../core/gen2-profile.js';
-import { createGen2Battle, resolveGen2Turn } from '../core/gen2-battle.js';
+import { advanceGen2Opponent, createGen2Battle, resolveGen2Action } from '../core/gen2-battle.js';
 import {
   canScheduleEncounter,
   nextEncounterDelayMs,
   wildAppearanceDurationMs,
 } from '../core/encounter-scheduler.js';
 import { chooseGoldStoryEncounter } from '../core/wild-catalog.js';
-import { prepareWildPokemon } from './wild-service.js';
+import { cachePokemonSprites, cachedPokemonSprite, prepareWildPokemon } from './wild-service.js';
 import { createSessionScanner } from './session-scanner.js';
 import { HOOK_SCRIPT, createHookInstaller } from './hook-installer.js';
+import { createCollectionWindow } from './collection-window.js';
+import { battleActionError } from '../core/battle-actions.js';
+import {
+  addCaughtPokemon, awardExperience, changeItem, isStorageFull, levelForExperience, movesForLevel, partyPokemon,
+  recordSeen, speciesName,
+} from '../core/collection.js';
 import { battleWindowBounds } from '../core/battle-window-bounds.js';
 import { gymLeaderWindowBounds } from '../core/gym-leader-window-bounds.js';
 import {
@@ -81,7 +87,7 @@ const HUD_HEIGHT = 28;
 const WINDOW_HEIGHT = WINDOW_SIZE + HUD_HEIGHT;
 // 더블클릭 상세 패널(상태 + 기술 버튼)을 담기 위해 창을 잠깐 확장할 크기(닫으면 WINDOW_SIZE로 원복).
 const DETAIL_WIDTH = 210;
-const DETAIL_HEIGHT = 320;
+const DETAIL_HEIGHT = 372;
 // 기술 이펙트 오버레이 자동 종료 시간.
 const EFFECT_DURATION_MS = 2800;
 const POKEGOLD_EFFECT_DURATION_MS = 4300;
@@ -158,6 +164,11 @@ const hookInstaller = createHookInstaller({
   settingsFile: HOOK_SETTINGS_FILE,
   sourceScript: join(__dirname, '../../hook', HOOK_SCRIPT),
   dataDir: dataDir(),
+});
+const collectionWindow = createCollectionWindow({
+  getState: () => state,
+  updateCollection,
+  partnerSprite: spriteDataUrl,
 });
 
 // ---- readEvents(): hook이 append하는 서명된 events.jsonl을 증분 읽기 + 검증 ----
@@ -918,12 +929,10 @@ function battlePayload(events = [], previousBattle = null) {
     battle: currentBattle.battle,
     previousBattle,
     events,
-    playerMoves: currentBattle.playerMoves,
-    playerSprite: currentBattle.playerSprite,
-    playerSpriteIsBack: currentBattle.playerSpriteIsBack,
+    party: currentBattle.roster.map(({ sprite, spriteIsBack, moves }) => ({ sprite, spriteIsBack, moves })),
+    ...battleActionContext(),
     enemySprite: currentBattle.encounter.sprite,
     enemyCry: currentBattle.encounter.cry,
-    battleKind: currentBattle.kind,
     canRun: currentBattle.canRun,
     trainerName: currentBattle.trainerName,
     trainerClass: currentBattle.trainerClass,
@@ -1023,38 +1032,76 @@ function createBattleWindow(anchorBounds) {
   });
 }
 
-function createBattleForEncounter(encounter) {
-  const line = dexLine(state.species);
-  const playerSpeciesId = line[state.stage || 0];
-  const roster = getSpeciesByKey(state.species);
-  const playerName = roster?.stages[state.stage || 0]?.name || '포켓몬';
-  const playerMoves = gen2SkillsForStage(state.species, state.stage || 0);
-  const playerBackSprite = backSpriteDataUrl(state.species, state.stage || 0);
-  const enemyDvs = encounter.dvs || createBattleProfile(Math.random).dvs;
-  const battle = createGen2Battle({
-    player: {
-      speciesId: playerSpeciesId,
-      name: playerName,
-      level: state.level,
-      dvs: state.battleProfile.dvs,
-      statExp: state.battleProfile.statExp,
-      moves: playerMoves.map((move) => move.slug),
-    },
-    enemy: {
-      speciesId: encounter.speciesId,
-      name: encounter.name,
-      level: encounter.level,
-      dvs: enemyDvs,
-      statExp: { hp: 0, attack: 0, defense: 0, speed: 0, special: 0 },
-      moves: encounter.moveIds,
-    },
-  });
+function updateCollection(collection) {
+  state = { ...state, collection };
+  saveState(dataDir(), state);
+  collectionWindow.refresh();
+}
+
+// 스프라이트가 없어도 정면 그림이나 이름만으로 싸울 수 있으므로 실패는 다음 기회에 다시 받는다.
+function cacheSprites(speciesId) {
+  cachePokemonSprites({ cacheDir: dataDir(), speciesId })
+    .then(() => collectionWindow.refresh())
+    .catch(() => {});
+}
+
+function battleActionContext() {
   return {
-    battle,
-    playerMoves,
-    playerSprite: playerBackSprite || spriteDataUrl(state.species, state.stage || 0),
-    playerSpriteIsBack: Boolean(playerBackSprite),
+    battleKind: currentBattle.kind,
+    bag: state.collection.bag,
+    storageFull: isStorageFull(state.collection),
   };
+}
+
+function activeRosterEntry() {
+  return currentBattle.roster[currentBattle.battle.active];
+}
+
+function withDvs(encounter) {
+  return { ...encounter, dvs: encounter.dvs || createBattleProfile(Math.random).dvs };
+}
+
+function enemyCombatant({ speciesId, name, level, dvs, moveIds }) {
+  return { speciesId, name, level, dvs, statExp: {}, moves: moveIds };
+}
+
+function partnerForBattle() {
+  const stage = state.stage || 0;
+  const back = backSpriteDataUrl(state.species, stage);
+  return {
+    id: null, // 파트너의 경험치는 state.xp가 따로 관리한다
+    speciesId: dexLine(state.species)[stage],
+    name: getSpeciesByKey(state.species).stages[stage].name,
+    level: state.level,
+    dvs: state.battleProfile.dvs,
+    statExp: state.battleProfile.statExp,
+    moves: gen2SkillsForStage(state.species, stage),
+    sprite: back || spriteDataUrl(state.species, stage),
+    spriteIsBack: Boolean(back),
+  };
+}
+
+function companionForBattle({ id, speciesId, xp, dvs, statExp }) {
+  const level = levelForExperience(speciesId, xp);
+  const back = cachedPokemonSprite(dataDir(), speciesId, { back: true });
+  if (!back) cacheSprites(speciesId);
+  return {
+    id, speciesId, name: speciesName(speciesId), level, dvs, statExp,
+    moves: movesForLevel(speciesId, level),
+    sprite: back || cachedPokemonSprite(dataDir(), speciesId),
+    spriteIsBack: Boolean(back),
+  };
+}
+
+// roster는 화면·보상용 정보이고 순서가 battle.party와 같다.
+function createBattleForEncounter(source) {
+  const encounter = withDvs(source);
+  const roster = [partnerForBattle(), ...partyPokemon(state.collection).map(companionForBattle)];
+  const [player, ...party] = roster.map(({ speciesId, name, level, dvs, statExp, moves }) => (
+    { speciesId, name, level, dvs, statExp, moves: moves.map(({ id, slug }) => (id ? { id, slug } : slug)) }
+  ));
+  updateCollection(recordSeen(state.collection, encounter.speciesId));
+  return { encounter, roster, battle: createGen2Battle({ player, enemy: enemyCombatant(encounter), party }) };
 }
 
 function startBattle(encounter) {
@@ -1065,7 +1112,6 @@ function startBattle(encounter) {
   const prepared = createBattleForEncounter(encounter);
   currentBattle = {
     id: randomUUID(),
-    encounter,
     ...prepared,
     kind: 'wild',
     canRun: true,
@@ -1090,7 +1136,6 @@ function startTrainerBattle(team, anchorBounds, challenge) {
   const prepared = createBattleForEncounter(team[0]);
   currentBattle = {
     id: randomUUID(),
-    encounter: team[0],
     ...prepared,
     kind: 'trainer',
     canRun: false,
@@ -1121,13 +1166,11 @@ function advanceTrainerOpponent() {
   if (!trainerHasNextOpponent()) return false;
   currentBattle.teamIndex += 1;
   currentBattle.encounter = currentBattle.team[currentBattle.teamIndex];
-  // 한 마리뿐인 앱 구조에서 원작의 파티 대 파티전을 그대로 적용하면 불공정하다.
-  // 상대 교체마다 아군을 새 전투 상태로 만들어 HP·상태를 전부 회복한다.
-  const prepared = createBattleForEncounter(currentBattle.encounter);
-  currentBattle.battle = prepared.battle;
-  currentBattle.playerMoves = prepared.playerMoves;
-  currentBattle.playerSprite = prepared.playerSprite;
-  currentBattle.playerSpriteIsBack = prepared.playerSpriteIsBack;
+  // 원작처럼 파티 전체의 피해를 이어 가면 동료가 없는 플레이어에게 불공정하다.
+  // 상대 교체마다 서 있는 아군을 회복하고, 쓰러진 동료만 그대로 둔다.
+  currentBattle.encounter = withDvs(currentBattle.encounter);
+  currentBattle.battle = advanceGen2Opponent(currentBattle.battle, enemyCombatant(currentBattle.encounter));
+  updateCollection(recordSeen(state.collection, currentBattle.encounter.speciesId));
   currentBattle.opponentSequence += 1;
   currentBattle.resolving = true;
   sendBattleState();
@@ -1178,11 +1221,27 @@ function commitBattleOutcome() {
         badgeEarned: BUGSY_CHALLENGE.badgeName,
       };
     }
+    // 싸움에 나와 끝까지 서 있던 동료는 파트너와 같은 경험치를 각자 받는다.
+    const fighters = currentBattle.battle.party
+      .map((member, index) => (member.participated && member.hp > 0 ? currentBattle.roster[index].id : null))
+      .filter(Boolean);
+    state = {
+      ...state,
+      collection: awardExperience(state.collection, fighters, reward, defeated.map(({ speciesId }) => speciesId)),
+    };
+  } else if (currentBattle.battle.winner === 'caught') {
+    const { speciesId, name, level, dvs } = currentBattle.encounter;
+    const id = randomUUID();
+    const collection = addCaughtPokemon(state.collection, { id, speciesId, level, dvs });
+    state = { ...state, collection };
+    currentBattle.resultChanges = { caughtName: name, joinedParty: collection.party.includes(id) };
+    cacheSprites(speciesId);
   } else {
     state = { ...state, battleProfile: recordBattleLoss(state.battleProfile, Date.now()) };
     currentBattle.resultChanges = { battleLost: true };
   }
   saveState(dataDir(), state);
+  collectionWindow.refresh();
 }
 
 function moveEventsUntilNextAction(events, index) {
@@ -1194,7 +1253,7 @@ function moveEventsUntilNextAction(events, index) {
 function effectForMoveEvent(event) {
   if (!currentBattle || event.kind !== 'move') return null;
   if (event.actor === 'player') {
-    return currentBattle.playerMoves.find((entry) => entry.slug === event.moveSlug)?.effect || null;
+    return activeRosterEntry().moves.find((entry) => entry.slug === event.moveSlug)?.effect || null;
   }
   const move = currentBattle.battle.enemy.moves.find((entry) => (
     (event.moveSlug && entry.slug === event.moveSlug) || entry.id === event.moveId
@@ -1227,14 +1286,17 @@ function playResolvedBattleEffects(events) {
   return lastEffectAt;
 }
 
-function resolveBattleMove(payload) {
+function resolveBattleAction(payload) {
   if (!currentBattle || currentBattle.resolving || currentBattle.battle.winner) return;
   if (payload?.battleId !== currentBattle.id || Number(payload?.turn) !== currentBattle.battle.turn) return;
-  if (!currentBattle.playerMoves.some((move) => move.slug === payload.moveSlug)) return;
+  const { action } = payload;
+  if (battleActionError(currentBattle.battle, action, battleActionContext())) return;
   currentBattle.resolving = true;
   const previousBattle = currentBattle.battle;
-  const result = resolveGen2Turn(previousBattle, payload.moveSlug, Math.random);
+  const result = resolveGen2Action(previousBattle, action, Math.random);
   currentBattle.battle = result.state;
+  const usedItem = { ball: 'poke-ball', potion: 'potion' }[action.type];
+  if (usedItem) updateCollection(changeItem(state.collection, usedItem, -1));
   const hasNextTrainerOpponent = trainerHasNextOpponent();
   if (!hasNextTrainerOpponent) commitBattleOutcome();
   sendBattleState(result.events, previousBattle);
@@ -1264,6 +1326,7 @@ function runTick() {
   state = result.state;
   saveState(dataDir(), state);
   driftWindow(result.activity);
+  if (Object.keys(result.changes.items).length) collectionWindow.refresh();
   const customSprites = refreshCustomSpritesIfChanged();
   if (customSprites) result.customSprites = customSprites; // 최초 1회 + 변경 시에만 포함
   attachCry(result); // 종/단계 바뀌었고 파일 준비되면 울음소리 data URL 전달
@@ -1315,6 +1378,7 @@ function broadcastState(changes) {
   attachCry(payload);
   attachMoves(payload);
   mainWindow.webContents.send('state', payload);
+  collectionWindow.refresh();
 }
 
 function sendMenuCommand(command) {
@@ -1357,6 +1421,7 @@ function createTray() {
   // 훅 등록 상태가 앱 밖에서도 바뀔 수 있어 메뉴는 열 때마다 새로 만든다.
   const openMenu = () => tray.popUpContextMenu(Menu.buildFromTemplate([
     { label: '상태 보기', click: () => sendMenuCommand('showStatus') },
+    { label: '포켓몬·도감·가방', click: () => collectionWindow.open() },
     { label: '첫 만남 다시보기', click: () => sendMenuCommand('replayIntro') },
     { type: 'separator' },
     {
@@ -1429,7 +1494,7 @@ app.whenReady().then(() => {
     if (currentGymEncounter?.id === encounterId && !gymLeaderPreparing) finishUnclaimedGymLeader();
   });
 
-  ipcMain.on('pkmn:battle-move', (_e, payload) => resolveBattleMove(payload));
+  ipcMain.on('pkmn:battle-action', (_e, payload) => resolveBattleAction(payload));
 
   ipcMain.on('pkmn:leave-battle', (_e, battleId) => {
     if (!currentBattle || currentBattle.id !== battleId || currentBattle.outcomeCommitted) return;
@@ -1474,6 +1539,8 @@ app.whenReady().then(() => {
   createTray();
 
   intervalId = setInterval(runTick, TICK_MS);
+  collectionWindow.register(ipcMain);
+  ipcMain.on('pkmn:open-collection', () => collectionWindow.open());
   scheduleNextEncounter();
   scheduleNextGymLeader();
   if (process.env.POCKETMON_FORCE_GYM === '1') {

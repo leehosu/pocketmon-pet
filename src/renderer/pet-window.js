@@ -6,6 +6,8 @@ import { getSpeciesByKey, canEvolve } from '../core/roster.js';
 import { spriteKey } from '../core/sprite-files.js';
 import { gen2SkillsForStage } from '../core/gsc-moves.js';
 import { loadSpriteCutout } from './sprite-alpha.js';
+import { ITEMS } from '../core/collection.js';
+import { BUGSY_CHALLENGE, FALKNER_CHALLENGE } from '../core/gym-challenge.js';
 
 // ============================================================
 // 순수 함수 (테스트 대상 — test/anim.test.js)
@@ -222,6 +224,9 @@ if (typeof window !== 'undefined') {
       else if (changes.evolved) triggerReact('진화!');
       else if (changes.leveledUp) triggerReact('Lv↑');
       else if (changes.badgeEarned) triggerReact(`${changes.badgeEarned}!`);
+      else if (Object.keys(changes.items || {}).length) {
+        triggerReact(Object.entries(changes.items).map(([item, amount]) => `${ITEMS[item].name}+${amount}`).join(' '));
+      }
       // 부화/진화 순간에도 울음소리(진화면 새 단계 소리 — currentCry가 위에서 갱신됨)
       if (changes.hatched || changes.evolved) playCry();
     }
@@ -239,14 +244,20 @@ if (typeof window !== 'undefined') {
     updateAlert();
   }
 
+  const BADGE_MARKS = { zephyr: 'W', hive: 'I' };
+
+  function ownedBadges(state) {
+    return [FALKNER_CHALLENGE, BUGSY_CHALLENGE].filter(({ badgeKey }) => (state.gymBadges || []).includes(badgeKey));
+  }
+
   function renderBadges(state) {
-    badgesEl.replaceChildren();
-    if (!(state.gymBadges || []).includes('zephyr')) return;
-    const badge = document.createElement('span');
-    badge.className = 'zephyr-badge';
-    badge.title = '윙배지';
-    badge.textContent = 'W';
-    badgesEl.appendChild(badge);
+    badgesEl.replaceChildren(...ownedBadges(state).map(({ badgeKey, badgeName }) => {
+      const badge = document.createElement('span');
+      badge.className = `badge ${badgeKey}-badge`;
+      badge.title = badgeName;
+      badge.textContent = BADGE_MARKS[badgeKey];
+      return badge;
+    }));
   }
 
   function renderHud(state) {
@@ -315,9 +326,10 @@ if (typeof window !== 'undefined') {
       `<div class="d-row"><span>총 경험치</span><b>${d.totalXp} XP</b></div>`,
       `<div class="d-row"><span>진화</span><b>${d.evolveText}</b></div>`,
       `<div class="d-row"><span>오늘 획득</span><b>${d.dailyXp}/${d.dailyCap} XP</b></div>`,
-      `<div class="d-row"><span>배지</span><b>${(state.gymBadges || []).includes('zephyr') ? '윙배지' : '—'}</b></div>`,
+      `<div class="d-row"><span>배지</span><b>${ownedBadges(state).map(({ badgeName }) => badgeName).join(' · ') || '—'}</b></div>`,
       `<div class="d-skills-label">기술 (클릭 → 화면 이펙트)</div>`,
       `<div class="d-skills">${skillBtns}</div>`,
+      '<button class="skill-btn d-open" data-open="collection">포켓몬·도감·가방 열기</button>',
     ].join('');
     detailEl.style.opacity = '1';
   }
@@ -399,6 +411,10 @@ if (typeof window !== 'undefined') {
   // 기술 버튼(상세 패널 내부) 클릭 → 화면 전체 이펙트 재생(메인이 오버레이 창 생성).
   // 위임 방식: renderDetail이 innerHTML을 갱신해도 리스너가 유지된다.
   detailEl.addEventListener('click', (e) => {
+    if (e.target.closest('[data-open="collection"]')) {
+      window.pkmn?.openCollection?.();
+      return;
+    }
     const btn = e.target.closest('[data-effect]');
     if (!btn) return;
     if (window.pkmn && typeof window.pkmn.playSkill === 'function') {

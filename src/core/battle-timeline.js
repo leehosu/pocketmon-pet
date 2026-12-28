@@ -3,23 +3,23 @@ export const BATTLE_ACTION_MS = 1700;
 export const BATTLE_IMPACT_MS = 700;
 export const BATTLE_DETAIL_MS = 350;
 
-const ACTION_KINDS = new Set(['move', 'unable']);
+const ACTION_KINDS = new Set(['move', 'unable', 'switch', 'item', 'ball']);
+// 볼이 한 번 흔들리는 시간. battle-window.html의 ball-shake 애니메이션 길이와 맞춘다.
+const DETAIL_MS_BY_KIND = { shake: 800 };
 
 export function battleEventSchedule(events = []) {
-  let actionIndex = -1;
-  let detailIndex = 0;
+  let nextAction = 0;
+  let nextDetail = 0;
 
   return events.map((event) => {
     if (ACTION_KINDS.has(event?.kind)) {
-      actionIndex += 1;
-      detailIndex = 0;
-      return { event, at: actionIndex * BATTLE_ACTION_MS };
+      const at = Math.max(nextAction, nextDetail);
+      nextAction = at + BATTLE_ACTION_MS;
+      nextDetail = at + BATTLE_IMPACT_MS;
+      return { event, at };
     }
-
-    const actionStart = Math.max(0, actionIndex) * BATTLE_ACTION_MS;
-    const at = actionStart + (actionIndex < 0 ? 0 : BATTLE_IMPACT_MS)
-      + detailIndex * BATTLE_DETAIL_MS;
-    detailIndex += 1;
+    const at = nextDetail;
+    nextDetail += DETAIL_MS_BY_KIND[event?.kind] || BATTLE_DETAIL_MS;
     return { event, at };
   });
 }

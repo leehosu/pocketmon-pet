@@ -5,8 +5,10 @@ import { loadSpriteCutout } from './sprite-alpha.js';
 import { createBattleMusic } from './battle-audio.js';
 import { battleResultView } from './battle-result.js';
 import { battleEventSchedule, battleTimelineDuration } from '../core/battle-timeline.js';
+import { battleActionError } from '../core/battle-actions.js';
+import { ITEMS } from '../core/collection.js';
 import {
-  hpBarPercent, hpTone, introMessage, promptMessage, moveMenuModel, typeLabel, withParticle,
+  battleEventText, hpBarPercent, hpTone, introMessage, promptMessage, moveMenuModel, typeLabel, withParticle,
 } from './battle-view.js';
 
 const root = document.getElementById('screen');
@@ -18,6 +20,11 @@ const commandMenu = document.getElementById('command-menu');
 const commandPrompt = document.getElementById('command-prompt');
 const fightButton = document.getElementById('fight');
 const partyButton = document.getElementById('party-command');
+const listMenu = document.getElementById('list-menu');
+const listTitle = document.getElementById('list-title');
+const listRows = document.getElementById('list-rows');
+const listBack = document.getElementById('list-back');
+const pokeBall = document.getElementById('poke-ball');
 const packButton = document.getElementById('pack-command');
 const infoType = document.getElementById('info-type');
 const infoPp = document.getElementById('info-pp');
@@ -72,6 +79,7 @@ function showTextBox() {
   menuMode = 'text';
   menu.classList.remove('open');
   commandMenu.classList.remove('open');
+  listMenu.classList.remove('open');
   textbox.classList.remove('hidden');
 }
 
@@ -82,15 +90,17 @@ function showCommandMenu(payload = latest) {
   }
   menuMode = 'command';
   menu.classList.remove('open');
+  listMenu.classList.remove('open');
   textbox.classList.add('hidden');
   commandMenu.classList.add('open');
-  commandPrompt.textContent = `${payload.battle.player.name}은\n무엇을 할까?`;
+  commandPrompt.textContent = promptMessage(payload.battle.player.name).replace(' ', '\n');
   requestAnimationFrame(() => fightButton.focus());
 }
 
 function showMoveMenu() {
   if (!latest || localLock || latest.resolving || latest.battle.winner || menuSuppressed || resultShown) return;
   menuMode = 'moves';
+  listMenu.classList.remove('open');
   commandMenu.classList.remove('open');
   textbox.classList.add('hidden');
   menu.classList.add('open');
@@ -108,6 +118,7 @@ function showResult(payload) {
   resultPanel.hidden = false;
   menu.classList.remove('open');
   commandMenu.classList.remove('open');
+  listMenu.classList.remove('open');
   textbox.classList.add('hidden');
   if (view.won) battleMusic.playVictory().catch(() => {});
   else battleMusic.stopLoop();
@@ -128,11 +139,16 @@ function combatantElements(key) {
 
 async function drawSprite(key, src) {
   const elements = combatantElements(key);
-  if (!src || spriteSources.get(key) === src) return;
+  if (spriteSources.get(key) === src) return;
   spriteSources.set(key, src);
+  const context = elements.canvas.getContext('2d');
+  if (!src) {
+    context.clearRect(0, 0, elements.canvas.width, elements.canvas.height);
+    return;
+  }
   try {
     const sprite = await loadSpriteCutout(src);
-    const context = elements.canvas.getContext('2d');
+    if (spriteSources.get(key) !== src) return; // 읽는 사이 다른 포켓몬으로 바뀌었다
     context.clearRect(0, 0, elements.canvas.width, elements.canvas.height);
     context.imageSmoothingEnabled = false;
     const sourceWidth = sprite.naturalWidth || sprite.width;
@@ -148,6 +164,12 @@ async function drawSprite(key, src) {
       height,
     );
   } catch { /* 데이터 준비 실패 시 텍스트/HP 전투는 유지 */ }
+}
+
+function drawPlayer(payload, index) {
+  const { sprite, spriteIsBack } = payload.party[index];
+  root.classList.toggle('player-front-fallback', !spriteIsBack);
+  drawSprite('player', sprite);
 }
 
 function drawTrainerIntroSprites(payload) {
@@ -202,43 +224,26 @@ function playImpact(target) {
   }, 450);
 }
 
-function eventText(event) {
-  if (event.kind === 'move') {
-    const actor = event.actor === 'player' ? latest.battle.player.name : latest.battle.enemy.name;
-    const move = event.actor === 'player'
-      ? latest.playerMoves.find((entry) => entry.slug === event.moveSlug)?.name
-      : null;
-    const label = move || event.move.replaceAll('_', ' ');
-    // 원작 문구: "<이름>의 <기술>!"
-    return `${actor}의 ${label}!`;
+// 볼이 날아가 포켓몬이 들어가고(ball-in), 흔들리다가 나오거나 그대로 잡힌다.
+function playBallEvent({ kind }) {
+  if (kind === 'ball') {
+    pokeBall.className = 'throw';
+  } else if (kind === 'shake') {
+    root.classList.add('ball-in');
+    pokeBall.className = '';
+    void pokeBall.offsetWidth;
+    pokeBall.className = 'shake';
+  } else if (kind === 'caught') {
+    root.classList.add('ball-in');
+    pokeBall.className = 'caught';
+  } else if (kind === 'escape') {
+    root.classList.remove('ball-in');
+    pokeBall.className = '';
   }
-  if (event.kind === 'miss') return '하지만 빗나갔다!';
-  if (event.kind === 'no-effect') return '효과가 없는 것 같다…';
-  if (event.kind === 'charge') return '빛을 모으기 시작했다!';
-  if (event.kind === 'heal') return `HP를 ${event.amount} 회복했다!`;
-  if (event.kind === 'status') return `${statusName(event.status)} 상태가 되었다!`;
-  if (event.kind === 'status-cleared') return `${statusName(event.status)} 상태에서 회복했다!`;
-  if (event.kind === 'stat') return `${event.stat}${event.change > 0 ? ' 올라갔다!' : ' 떨어졌다!'}`;
-  if (event.kind === 'unable') return `${event.reason} 때문에 움직일 수 없다!`;
-  if (event.kind === 'faint') {
-    const name = event.target === 'player' ? latest.battle.player.name : latest.battle.enemy.name;
-    return `${withParticle(name, ['은', '는'])} 쓰러졌다!`;
-  }
-  if (event.kind === 'damage' && event.critical) return '급소에 맞았다!';
-  if (event.kind === 'damage' && event.effectiveness > 1) return '효과가 굉장했다!';
-  if (event.kind === 'damage' && event.effectiveness > 0 && event.effectiveness < 1) return '효과가 별로인 듯하다…';
-  return null;
-}
-
-function statusName(status) {
-  return ({
-    paralysis: '마비', burn: '화상', freeze: '얼음', poison: '독', confusion: '혼란',
-  })[status] || status;
 }
 
 function damageFloat(event) {
-  if (!['damage', 'heal'].includes(event.kind)) return;
-  const target = event.target || 'player';
+  const { target } = event;
   const element = document.createElement('span');
   element.className = `damage ${event.kind === 'heal' ? 'heal' : (event.effectiveness > 1 ? 'good' : '')}`;
   element.textContent = event.kind === 'heal' ? `+${event.amount}` : `-${event.amount}`;
@@ -258,16 +263,23 @@ function playEvents(events) {
   showTextBox(); // 연출 중에는 원작처럼 텍스트 박스를 보여준다
   battleEventSchedule(events).forEach(({ event, at }) => {
     eventTimers.push(setTimeout(() => {
-      const text = eventText(event);
+      const text = battleEventText(event, {
+        playerName: latest.battle.player.name,
+        enemyName: latest.battle.enemy.name,
+        playerMoves: latest.party[latest.battle.active].moves,
+      });
       if (text) message.textContent = text;
-      if (['damage', 'heal'].includes(event.kind) && ['player', 'enemy'].includes(event.target)) {
-        const maxHp = latest.battle[event.target].maxHp;
-        renderCombatantHp(event.target, event.hp, maxHp);
+      if (event.kind === 'switch') {
+        renderCombatant('player', latest.previousBattle.party[event.index]);
+        drawPlayer(latest, event.index);
       }
-      if (event.kind === 'damage' && ['player', 'enemy'].includes(event.target)) {
-        playImpact(event.target);
+      playBallEvent(event);
+      if (!['player', 'enemy'].includes(event.target)) return;
+      if (['damage', 'heal'].includes(event.kind)) {
+        renderCombatantHp(event.target, event.hp, latest.battle[event.target].maxHp);
+        damageFloat(event);
       }
-      damageFloat(event);
+      if (event.kind === 'damage') playImpact(event.target);
     }, at));
   });
   const timelineEnd = battleTimelineDuration(events);
@@ -292,6 +304,91 @@ function showMoveInfo(move) {
   infoPower.textContent = move?.power != null ? String(move.power) : '—';
 }
 
+// 쓸 수 없는 행동이면 이유를 보여주고 메뉴로 돌아온다. 최종 판정은 메인 프로세스가 같은 규칙으로 한다.
+function sendAction(action) {
+  if (!latest || localLock) return;
+  const error = battleActionError(latest.battle, action, latest);
+  if (error) {
+    showCommandMessage(error);
+    return;
+  }
+  localLock = true;
+  renderMoves(latest);
+  window.pkmn?.sendBattleAction?.({ battleId: latest.battleId, turn: latest.turn, action });
+}
+
+function listRow({ label, detail, hp, maxHp, onSelect }) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'list-row';
+  const name = document.createElement('span');
+  name.textContent = label;
+  button.append(name);
+  if (maxHp) {
+    const bar = document.createElement('span');
+    bar.className = 'bar';
+    const fill = document.createElement('span');
+    fill.style.width = `${hpBarPercent(hp, maxHp)}%`;
+    fill.dataset.tone = hpTone(hp, maxHp);
+    bar.append(fill);
+    button.append(bar);
+  }
+  const info = document.createElement('span');
+  info.className = 'list-detail';
+  info.textContent = detail;
+  button.append(info);
+  button.addEventListener('click', onSelect);
+  return button;
+}
+
+function showList({ title, rows, onBack }) {
+  menuMode = 'list';
+  menu.classList.remove('open');
+  commandMenu.classList.remove('open');
+  textbox.classList.add('hidden');
+  listTitle.textContent = title;
+  listRows.replaceChildren(...rows.map(listRow));
+  listBack.hidden = !onBack;
+  listBack.onclick = onBack;
+  listMenu.classList.add('open');
+  requestAnimationFrame(() => listRows.querySelector('button')?.focus());
+}
+
+function showPartyMenu(type) {
+  const { battle } = latest;
+  const titles = { switch: '누구를 내보낼까?', potion: '누구에게 쓸까?' };
+  let onBack = type === 'switch' ? () => showCommandMenu(latest) : showPackMenu;
+  if (battle.mustSwitch) onBack = null;
+  showList({
+    title: titles[type],
+    rows: battle.party.map((member, index) => ({
+      label: `${member.name} Lv.${member.level}`,
+      detail: member.hp > 0 ? `${member.hp}/${member.maxHp}` : '기절',
+      hp: member.hp,
+      maxHp: member.maxHp,
+      onSelect: () => sendAction({ type, index }),
+    })),
+    onBack,
+  });
+}
+
+function showPackMenu() {
+  const { bag } = latest;
+  showList({
+    title: '무엇을 쓸까?',
+    rows: [
+      { label: ITEMS['poke-ball'].name, detail: `×${bag['poke-ball']}`, onSelect: () => sendAction({ type: 'ball' }) },
+      { label: ITEMS.potion.name, detail: `×${bag.potion}`, onSelect: () => showPartyMenu('potion') },
+    ],
+    onBack: () => showCommandMenu(latest),
+  });
+}
+
+function showNextMenu(payload) {
+  if (payload.battle.mustSwitch && !localLock && !payload.resolving) showPartyMenu('switch');
+  else showCommandMenu(payload);
+}
+
 function renderMoves(payload) {
   moveList.replaceChildren();
   const disabled = localLock || payload.resolving || Boolean(payload.battle.winner);
@@ -299,7 +396,7 @@ function renderMoves(payload) {
   partyButton.disabled = disabled;
   packButton.disabled = disabled;
   runButton.disabled = disabled;
-  const model = moveMenuModel(payload.playerMoves, payload.battle.player.moves);
+  const model = moveMenuModel(payload.party[payload.battle.active].moves, payload.battle.player.moves);
   showMoveInfo(model[0]);
   for (const move of model) {
     const button = document.createElement('button');
@@ -310,20 +407,13 @@ function renderMoves(payload) {
     button.addEventListener('mouseenter', () => showMoveInfo(move));
     button.addEventListener('focus', () => showMoveInfo(move));
     button.addEventListener('click', () => {
-      if (button.disabled || !latest) return;
-      localLock = true;
-      renderMoves(latest);
-      window.pkmn?.selectBattleMove?.({
-        battleId: latest.battleId,
-        turn: latest.turn,
-        moveSlug: move.slug,
-      });
+      if (!button.disabled) sendAction({ type: 'move', move: move.slug });
     });
     moveList.appendChild(button);
   }
   if (disabled || resultShown || menuSuppressed) showTextBox();
-  else if (menuMode === 'moves') showMoveMenu();
-  else showCommandMenu(payload);
+  else if (menuMode === 'moves' && !payload.battle.mustSwitch) showMoveMenu();
+  else showNextMenu(payload);
 }
 
 // 전투 개시 연출: 화면 플래시 → 블라인드 와이프 → 포켓몬 슬라이드 인 → 등장 대사 → 메뉴.
@@ -354,7 +444,7 @@ function startIntro(payload) {
     introTimers.push(setTimeout(() => {
       if (!latest || resultShown) return;
       root.classList.remove('trainer-intro');
-      drawSprite('player', latest.playerSprite);
+      drawPlayer(latest, latest.battle.active);
       drawSprite('enemy', latest.enemySprite);
       message.textContent = `${withParticle(latest.trainerName || '비상', ['은', '는'])} ${withParticle(latest.battle.enemy.name, ['을', '를'])} 내보냈다!`;
       playEnemyCry(latest);
@@ -401,7 +491,6 @@ function render(payload) {
   latest = payload;
   localLock = Boolean(payload.resolving);
   close.hidden = payload.canRun === false;
-  root.classList.toggle('player-front-fallback', !payload.playerSpriteIsBack);
   const visibleBattle = payload.events?.length && payload.previousBattle
     ? payload.previousBattle
     : payload.battle;
@@ -409,7 +498,7 @@ function render(payload) {
   renderCombatant('enemy', visibleBattle.enemy);
   if (payload.battleKind === 'trainer' && !introShown) drawTrainerIntroSprites(payload);
   else {
-    drawSprite('player', payload.playerSprite);
+    drawPlayer(payload, visibleBattle.active);
     drawSprite('enemy', payload.enemySprite);
   }
   renderTrainerParty(payload);
@@ -465,16 +554,16 @@ function showCommandMessage(text, holdMs = 900) {
     commandMessageTimer = null;
     if (!latest || resultShown) return;
     message.textContent = promptMessage(latest.battle.player.name);
-    showCommandMenu(latest);
+    showNextMenu(latest);
   }, holdMs);
 }
 
 partyButton.addEventListener('click', () => {
-  if (!partyButton.disabled) showCommandMessage('지금은 포켓몬을 바꿀 수 없다!');
+  if (!partyButton.disabled) showPartyMenu('switch');
 });
 
 packButton.addEventListener('click', () => {
-  if (!packButton.disabled) showCommandMessage('지금은 도구를 사용할 수 없다!');
+  if (!packButton.disabled) showPackMenu();
 });
 
 runButton.addEventListener('click', async () => {
@@ -500,6 +589,7 @@ close.addEventListener('click', () => {
 window.addEventListener('keydown', (event) => {
   ensureBattleMusic();
   if (event.key === 'Escape' && menuMode === 'moves') showCommandMenu(latest);
+  if (event.key === 'Escape' && menuMode === 'list' && !listBack.hidden) listBack.click();
   if (event.key.toLowerCase() === 'm') musicButton.click();
 });
 window.addEventListener('beforeunload', () => battleMusic.stop());

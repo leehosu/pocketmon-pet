@@ -98,6 +98,29 @@
     .move:hover::before,.move:focus-visible::before{opacity:1}
     .move:disabled{opacity:.4;cursor:default}
 
+    #list-menu{position:absolute;z-index:7;inset:0;display:none;flex-direction:column;gap:9px;padding:18px 15px}
+    #list-menu.open{display:flex}
+    #list-title{font-size:21px;line-height:30px;font-weight:900}
+    #list-rows{flex:1;display:flex;flex-direction:column;gap:3px}
+    .list-row{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:45px;padding:0 6px 0 30px;
+      border:0;background:transparent;color:var(--ink);font-size:18px;font-weight:900;text-align:left;cursor:pointer}
+    .list-row[hidden]{display:none}
+    .list-row::before{content:'▶';position:absolute;left:6px;opacity:0}
+    .list-row:hover::before,.list-row:focus-visible::before{opacity:1}
+    .list-row:focus-visible,.command:focus-visible,.move:focus-visible{outline:none}
+    .list-row>span:first-child{flex:1}.list-row .bar{flex:0 0 120px}
+    .list-detail{min-width:78px;text-align:right;font-variant-numeric:tabular-nums}
+
+    /* 배틀 화면의 볼 타일(8px)을 원작 볼 크기(16px)로 보이도록 6배로 표시한다. */
+    #poke-ball{position:absolute;z-index:3;left:348px;top:114px;width:48px;height:48px;display:none;
+      background:var(--balls) 0 0/192px 48px no-repeat;image-rendering:pixelated;mix-blend-mode:multiply}
+    #poke-ball:is(.throw,.shake,.caught){display:block}
+    #poke-ball.throw{animation:ball-throw .7s linear both}
+    #poke-ball.shake{animation:ball-shake .6s steps(4,end)}
+    #screen.ball-in #enemy .sprite{visibility:hidden}
+    @keyframes ball-throw{0%{transform:translate(-250px,110px)}55%{transform:translate(-90px,-90px)}100%{transform:none}}
+    @keyframes ball-shake{25%{transform:rotate(-24deg)}75%{transform:rotate(24deg)}}
+
     #transition{position:absolute;inset:0;z-index:20;pointer-events:none;display:none}
     #screen.intro #transition{display:block}
     #transition .flash{position:absolute;inset:0;animation:flash .45s steps(1,end) forwards}
@@ -122,7 +145,7 @@
     .damage{display:none}
     .chrome{display:none}
     @media(prefers-reduced-motion:reduce){
-      .combatant.hit,.combatant.hit .sprite,.hpbox.hp-change,#cursor{animation:none}
+      .combatant.hit,.combatant.hit .sprite,.hpbox.hp-change,#cursor,#poke-ball{animation:none!important}
       .bar>span{transition:none}#screen.intro #transition{display:none}
       #screen.intro #enemy,#screen.intro #player{animation:none}
     }
@@ -147,6 +170,7 @@
         <div id="expbar"></div>
       </div>
       <div id="trainer-party" hidden aria-label="관장 포켓몬"></div>
+      <div id="poke-ball" aria-hidden="true"></div>
     </section>
 
     <div id="textbox" class="frame"><div id="message">전투 준비</div><div id="cursor">▼</div></div>
@@ -168,6 +192,12 @@
         <div class="kv power-row"><span>POWER</span><b id="info-power">—</b></div>
       </div>
       <div id="move-list" class="frame"></div>
+    </section>
+
+    <section id="list-menu" class="frame">
+      <div id="list-title"></div>
+      <div id="list-rows"></div>
+      <button id="list-back" class="list-row" type="button">돌아가기</button>
     </section>
 
     <div id="transition" aria-hidden="true"><div class="flash"></div>

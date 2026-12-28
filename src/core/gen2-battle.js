@@ -14,8 +14,12 @@ import {
   typeEffectiveness,
 } from './gen2-damage.js';
 import { calculateGen2Stats } from './gen2-stats.js';
+import { throwPokeBall } from './gen2-capture.js';
+import { GOLD_GROWTH } from './data/gold-growth.generated.js';
 
-const STRUGGLE = Object.freeze({
+export const POTION_HEAL = 20;
+
+export const STRUGGLE = Object.freeze({
   id: 165,
   slug: 'struggle',
   constant: 'STRUGGLE',
@@ -77,7 +81,8 @@ function clone(value) {
 
 function moveFrom(value) {
   if (value && typeof value === 'object') {
-    const base = value.slug ? getGen2MoveBySlug(value.slug) : getGen2MoveById(value.id);
+    if (value.id === STRUGGLE.id) return { ...STRUGGLE };
+    const base = value.id ? getGen2MoveById(value.id) : getGen2MoveBySlug(value.slug);
     return base ? { ...base, ...value } : null;
   }
   return typeof value === 'number' ? getGen2MoveById(value) : getGen2MoveBySlug(value);
@@ -105,14 +110,20 @@ function createCombatant(input) {
     lightScreenTurns: 0,
     furyCutterCount: 0,
     stages: { ...STAGE_TEMPLATE },
+    participated: false,
   };
 }
 
-export function createGen2Battle({ player, enemy }) {
+// party는 교체해 나올 수 있는 아군이다. state.player가 싸우는 포켓몬이고 party[active]와 같다.
+export function createGen2Battle({ player, enemy, party = [] }) {
+  const lead = { ...createCombatant(player), participated: true };
   return {
     turn: 1,
-    winner: null,
-    player: createCombatant(player),
+    winner: null, // 'player' | 'enemy' | 'caught'
+    mustSwitch: false,
+    active: 0,
+    player: lead,
+    party: [lead, ...party.map(createCombatant)],
     enemy: createCombatant(enemy),
   };
 }
@@ -162,6 +173,11 @@ function checkFaint(state, key, events) {
   if (!events.some((event) => event.kind === 'faint' && event.target === key)) {
     events.push({ kind: 'faint', target: key });
   }
+  if (key === 'player' && state.party.some((member, index) => index !== state.active && member.hp > 0)) {
+    state.mustSwitch = true;
+    return true;
+  }
+  state.mustSwitch = false;
   state.winner = key === 'enemy' ? 'player' : 'enemy';
   return true;
 }
@@ -476,21 +492,106 @@ function selectEnemyMove(state, rng) {
   return pool[Math.min(pool.length - 1, Math.floor((Number(rng()) || 0) * pool.length))];
 }
 
-export function resolveGen2Turn(inputState, selectedMove, rng = Math.random) {
-  if (inputState?.winner) return { state: clone(inputState), events: [] };
-  const state = clone(inputState);
+// 휘발성 상태는 교체하면 사라지고 HP·주요 상태이상은 남는다(원작과 동일).
+function resetVolatile(combatant) {
+  combatant.confusionTurns = 0;
+  combatant.flinched = false;
+  combatant.chargingMove = null;
+  combatant.furyCutterCount = 0;
+  combatant.stages = { ...STAGE_TEMPLATE };
+}
+
+function switchIn(state, index, events) {
+  const outgoing = state.player;
+  const incoming = state.party[index];
+  incoming.lightScreenTurns = outgoing.lightScreenTurns; // 빛의장막은 포켓몬이 아니라 진영에 걸린다
+  outgoing.lightScreenTurns = 0;
+  resetVolatile(outgoing);
+  incoming.participated = true;
+  state.active = index;
+  state.player = incoming;
+  events.push({ kind: 'switch', index, name: incoming.name });
+}
+
+function usePotion(state, index, events) {
+  const target = state.party[index];
+  const amount = Math.min(POTION_HEAL, target.maxHp - target.hp);
+  target.hp += amount;
+  events.push({ kind: 'item', item: 'potion', name: target.name });
+  events.push({
+    kind: 'heal', target: index === state.active ? 'player' : 'party', index, amount, hp: target.hp, cause: 'potion',
+  });
+}
+
+function throwBall(state, rng, events) {
+  const { speciesId, hp, maxHp, status } = state.enemy;
+  const { catchRate } = GOLD_GROWTH[speciesId];
+  const { caught, shakes } = throwPokeBall({ hp, maxHp, status, catchRate }, () => randomByte(rng));
+  events.push({ kind: 'ball' });
+  for (let shake = 1; shake <= shakes; shake += 1) events.push({ kind: 'shake', shake });
+  events.push(caught ? { kind: 'caught' } : { kind: 'escape', shakes });
+  if (caught) state.winner = 'caught';
+}
+
+function moveActions(state, selectedMove, rng) {
   const playerMove = selectedPlayerMove(state, selectedMove);
   if (!playerMove) throw new Error(`Move is not available: ${selectedMove}`);
-  const enemyMove = selectEnemyMove(state, rng);
-  const actions = orderActions(state, playerMove, enemyMove, rng);
+  return orderActions(state, playerMove, selectEnemyMove(state, rng), rng);
+}
+
+// action: { type:'move', move } | { type:'switch', index } | { type:'potion', index } | { type:'ball' }
+// 교체·도구의 허용 여부는 battleActionError로 먼저 확인한다.
+export function resolveGen2Action(inputState, action, rng = Math.random) {
+  const state = clone(inputState);
   const events = [];
-  const moved = new Set();
-  for (const action of actions) {
-    if (state.winner) break;
-    executeAction(state, action, moved, rng, events);
-    moved.add(action.actor);
+  if (state.winner) return { state, events };
+  state.party[state.active] = state.player;
+
+  if (state.mustSwitch) {
+    state.mustSwitch = false;
+    switchIn(state, action.index, events);
+  } else {
+    let actions;
+    const moved = new Set();
+    if (action.type === 'move') {
+      actions = moveActions(state, action.move, rng);
+    } else {
+      if (action.type === 'switch') switchIn(state, action.index, events);
+      else if (action.type === 'potion') usePotion(state, action.index, events);
+      else throwBall(state, rng, events);
+      moved.add('player');
+      actions = state.winner ? [] : [{ actor: 'enemy', target: 'player', move: selectEnemyMove(state, rng) }];
+    }
+    for (const next of actions) {
+      if (state.winner || state.mustSwitch) break;
+      executeAction(state, next, moved, rng, events);
+      moved.add(next.actor);
+    }
+    if (!state.winner) tickEndOfTurn(state, events);
   }
-  if (!state.winner) tickEndOfTurn(state, events);
+
+  state.party[state.active] = state.player;
   if (!state.winner) state.turn += 1;
   return { state, events };
+}
+
+export function resolveGen2Turn(inputState, selectedMove, rng = Math.random) {
+  return resolveGen2Action(inputState, { type: 'move', move: selectedMove }, rng);
+}
+
+// 트레이너가 다음 포켓몬을 내면 서 있는 아군은 모두 회복하고, 쓰러진 아군은 쓰러진 채로 둔다.
+// 상대의 반동으로 함께 쓰러져 아무도 남지 않았을 때만 마지막 포켓몬을 되살려 이어 간다.
+export function advanceGen2Opponent(inputState, enemy) {
+  const state = clone(inputState);
+  state.party[state.active] = state.player;
+  if (state.party.every(({ hp }) => hp <= 0)) state.player.hp = 1;
+  for (const member of state.party) {
+    resetVolatile(member);
+    member.lightScreenTurns = 0;
+    if (member.hp <= 0) continue;
+    member.hp = member.maxHp;
+    member.status = null;
+  }
+  if (state.player.hp <= 0) switchIn(state, state.party.findIndex(({ hp }) => hp > 0), []);
+  return { ...state, turn: state.turn + 1, winner: null, mustSwitch: false, enemy: createCombatant(enemy) };
 }
