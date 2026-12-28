@@ -13,6 +13,7 @@ export function sessionScanFloor(sinceTs, firstRunFloor) {
 export function parseSessionLines(lines, sinceTs = 0) {
   const out = [];
   for (const raw of lines) {
+    if (!raw.includes('"usage"')) continue; // 대부분의 줄은 도구 결과 본문이라 파싱 전에 거른다
     let obj;
     try { obj = JSON.parse(raw); } catch { continue; }
     const usage = obj?.message?.usage;
@@ -32,6 +33,7 @@ export function parseSessionLines(lines, sinceTs = 0) {
 export function parseCodexLines(lines, sinceTs = 0) {
   const out = [];
   for (const raw of lines) {
+    if (!raw.includes('"token_count"')) continue;
     let obj;
     try { obj = JSON.parse(raw); } catch { continue; }
     const payload = obj?.payload;
