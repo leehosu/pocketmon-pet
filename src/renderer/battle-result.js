@@ -1,7 +1,18 @@
 // AI-GENERATED: 전투 종료 payload를 결과판 표시 데이터로 변환한다.
+import { withParticle } from './battle-view.js';
+
 export function battleResultView(payload) {
   const winner = payload?.battle?.winner;
   if (!winner) return null;
+  if (winner === 'caught') {
+    const { caughtName, joinedParty } = payload.resultChanges;
+    return {
+      won: true,
+      title: '포획',
+      xpText: `신난다! ${withParticle(caughtName, ['을', '를'])} 잡았다!`,
+      detail: joinedParty ? '파티에 들어왔습니다' : '파티가 가득 차 박스로 보냈습니다',
+    };
+  }
   const reward = winner === 'player' ? Math.max(0, Math.floor(Number(payload.reward) || 0)) : 0;
   const level = Math.max(1, Math.floor(Number(payload.level) || 1));
   const totalXp = Math.max(0, Math.floor(Number(payload.totalXp) || 0));

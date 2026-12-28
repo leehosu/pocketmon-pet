@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  backSpriteUrl,
   cryUrl,
   pokemonSpeciesUrl,
   pokemonUrl,
@@ -77,4 +78,19 @@ export async function prepareWildPokemon({
     sprite: dataUrl(spriteFile, 'image/png'),
     cry: existsSync(cryFile) ? dataUrl(cryFile, 'audio/ogg') : null,
   };
+}
+
+// 포획한 포켓몬이 전투·도감에서 쓸 정면·후면 스프라이트를 캐시한다. 있으면 받지 않는다.
+export async function cachePokemonSprites({ cacheDir, speciesId, fetchImpl = globalThis.fetch }) {
+  const dir = join(cacheDir, 'wild');
+  mkdirSync(dir, { recursive: true });
+  await Promise.all([
+    ensureAsset(spriteUrl(speciesId), join(dir, `${speciesId}.png`), fetchImpl),
+    ensureAsset(backSpriteUrl(speciesId), join(dir, `${speciesId}_back.png`), fetchImpl),
+  ]);
+}
+
+export function cachedPokemonSprite(cacheDir, speciesId, { back = false } = {}) {
+  const file = join(cacheDir, 'wild', `${speciesId}${back ? '_back' : ''}.png`);
+  return existsSync(file) ? dataUrl(file, 'image/png') : null;
 }

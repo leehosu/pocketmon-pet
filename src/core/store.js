@@ -5,6 +5,7 @@ import { ROSTER, getSpeciesByKey, stageForLevel } from './roster.js';
 import { levelForXp, trimSeenIds } from './xp-engine.js';
 import { normalizeGymBadges } from './gym-challenge.js';
 import { normalizeStoryProgress } from './azalea-story.js';
+import { normalizeCollection } from './collection.js';
 
 export function defaultState() {
   return {
@@ -15,6 +16,7 @@ export function defaultState() {
     battleProfile: null,
     gymBadges: [],
     storyProgress: normalizeStoryProgress(),
+    collection: normalizeCollection(),
   };
 }
 
@@ -34,6 +36,7 @@ function recompute(state) {
     seenIds: trimSeenIds(state.seenIds),
     gymBadges: normalizeGymBadges(state.gymBadges),
     storyProgress: normalizeStoryProgress(state.storyProgress),
+    collection: normalizeCollection(state.collection),
   };
 }
 
@@ -52,9 +55,12 @@ export function loadState(dir) {
   return recompute({ ...defaultState(), ...parsed });
 }
 
+// 4초마다 덮어쓰므로 쓰는 도중 종료되면 파일이 잘린다. 임시 파일을 완성한 뒤 교체한다.
 export function saveState(dir, state) {
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, SAVE_FILE), JSON.stringify(recompute(state), null, 2));
+  const file = join(dir, SAVE_FILE);
+  writeFileSync(`${file}.tmp`, JSON.stringify(recompute(state), null, 2));
+  renameSync(`${file}.tmp`, file);
 }
 
 export function rollStarter(state, rng = Math.random) {

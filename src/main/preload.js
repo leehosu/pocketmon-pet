@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('pkmn', {
   acceptGymLeader: (id) => ipcRenderer.send('pkmn:accept-gym-leader', String(id)),
   dismissGymLeader: (id) => ipcRenderer.send('pkmn:dismiss-gym-leader', String(id)),
   onBattleState: (cb) => ipcRenderer.on('battle-state', (_e, payload) => cb(payload)),
-  selectBattleMove: (payload) => ipcRenderer.send('pkmn:battle-move', payload),
+  sendBattleAction: (payload) => ipcRenderer.send('pkmn:battle-action', payload),
   leaveBattle: (id) => ipcRenderer.send('pkmn:leave-battle', String(id)),
+  onCollectionState: (cb) => ipcRenderer.on('collection-state', (_e, payload) => cb(payload)),
+  openCollection: () => ipcRenderer.send('pkmn:open-collection'),
+  sendCollectionAction: (action) => ipcRenderer.send('pkmn:collection-action', action),
 });

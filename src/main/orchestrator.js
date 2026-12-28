@@ -1,5 +1,6 @@
 import { applyEvents } from '../core/xp-engine.js';
 import { rollStarter } from '../core/store.js';
+import { changeItem, itemsForDailyXp } from '../core/collection.js';
 
 export function ensureStarter(state, rng = Math.random) {
   return state.locked ? state : rollStarter(state, rng);
@@ -29,9 +30,15 @@ export function tick(deps) {
     else if (e.kind === 'toolUse') skillPulse = true;
   }
 
+  // 오늘 코딩 XP가 문턱을 넘은 만큼 볼·상처약을 받는다. 날짜가 바뀌면 0부터 다시 센다.
+  const dailyBefore = deps.state.dailyDate === deps.today ? deps.state.dailyXp : 0;
+  const items = itemsForDailyXp(dailyBefore, state.dailyXp);
+  const collection = Object.entries(items)
+    .reduce((current, [item, amount]) => changeItem(current, item, amount), state.collection);
+
   return {
-    state: { ...state, lastSessionTs, lastActiveAt: Date.now(), busy },
-    changes,
+    state: { ...state, collection, lastSessionTs, lastActiveAt: Date.now(), busy },
+    changes: { ...changes, items },
     activity: { busy, skillPulse },
   };
 }
