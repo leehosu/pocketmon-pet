@@ -39,7 +39,6 @@ export function cryUrl(dexId) {
 export const API_BASE = 'https://pokeapi.co/api/v2';
 export const GOLD_SILVER_VERSION_GROUP_ID = 3;
 export function pokemonUrl(dexId) { return `${API_BASE}/pokemon/${dexId}`; }
-export function pokemonSpeciesUrl(dexId) { return `${API_BASE}/pokemon-species/${dexId}`; }
 export function pokemonEncountersUrl(dexId) { return `${API_BASE}/pokemon/${dexId}/encounters`; }
 export function typeUrl(typeName) { return `${API_BASE}/type/${typeName}`; }
 export function moveUrl(name) { return `${API_BASE}/move/${name}`; }

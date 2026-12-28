@@ -15,7 +15,7 @@ describe('store', () => {
     expect(s.level).toBe(1);
     expect(s.battleProfile).toBe(null);
     expect(s.gymBadges).toEqual([]);
-    expect(s.storyProgress).toEqual({ slowpokeWellGrunts: 0, slowpokeWellCleared: false });
+    expect(s.storyProgress).toEqual({ slowpokeWellGrunts: 0, leagueWins: 0 });
   });
 
   it('round-trips save/load (plain JSON)', () => {

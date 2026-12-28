@@ -24,11 +24,13 @@
     box-shadow:0 0 6px #f8c838;
     animation:alertpulse .8s ease-in-out infinite;
   }
-  #badges{position:absolute;left:3px;top:3px;display:flex;gap:3px;pointer-events:none}
-  .badge{width:18px;height:15px;display:flex;align-items:center;justify-content:center;
-    background:#dfeafa;color:#36558c;border:2px solid #17202a;clip-path:polygon(0 30%,32% 30%,50% 0,68% 30%,100% 30%,78% 100%,22% 100%);
-    font:bold 9px monospace;filter:drop-shadow(1px 2px 0 rgba(0,0,0,.35))}
-  .hive-badge{background:#f4dc8c;color:#7a4a12;clip-path:circle(50%)}
+  #badges{position:absolute;left:3px;top:3px;display:flex;gap:2px;pointer-events:none}
+  .badge{width:9px;height:9px;border:2px solid #17202a;border-radius:50%;box-sizing:border-box;pointer-events:auto;
+    filter:drop-shadow(1px 1px 0 rgba(0,0,0,.35))}
+  .badge.zephyr{background:#9fc4f0}.badge.hive{background:#d8452e}.badge.plain{background:#f2e3b0}
+  .badge.fog{background:#8a63b8}.badge.storm{background:#c7772f}.badge.glacier{background:#7fe0e8}
+  .badge.mineral{background:#b4bcc6}.badge.rising{background:#2f58c4}
+  .crown{font:bold 15px/1 monospace;color:#f8c838;text-shadow:0 0 2px #000,0 0 2px #000;pointer-events:auto}
   @keyframes alertpulse{
     0%,100%{transform:translateY(0) scale(1);}
     50%{transform:translateY(-3px) scale(1.15);}

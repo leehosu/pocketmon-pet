@@ -1,8 +1,8 @@
 // AI-GENERATED: 포획한 포켓몬(파티·박스), 도감, 가방을 순수 데이터로 관리한다.
 // 파트너(알에서 부화한 스타터)는 기존 state가 관리하고 항상 파티 선두다.
 import { GOLD_GROWTH, GOLD_MOVE_NAMES } from './data/gold-growth.generated.js';
-import { GOLD_STORY_WILD_ZONES } from './data/gold-story-wild.generated.js';
-import { STRUGGLE, isSupportedWildMove } from './gen2-battle.js';
+import { GOLD_WILD_CATALOG } from './data/gold-wild.generated.js';
+import { STRUGGLE, isSupportedCompanionMove } from './gen2-battle.js';
 import { addStatExp, normalizeDvs, normalizeStatExp } from './gen2-stats.js';
 import { gen2BattleEffectForMove } from './gsc-moves.js';
 import { getGen2MoveById } from './gen2-data.js';
@@ -16,6 +16,7 @@ export const ITEMS = Object.freeze({
   'poke-ball': Object.freeze({ name: '몬스터볼', xpPerItem: 250 }),
   potion: Object.freeze({ name: '상처약', xpPerItem: 1000 }),
 });
+export const RECENT_WILD_LIMIT = 5; // 같은 종이 연달아 나오지 않게 기억하는 마릿수
 const STARTING_BAG = Object.freeze({ 'poke-ball': 5, potion: 3 });
 const MAX_LEVEL = 100;
 
@@ -39,6 +40,10 @@ export function moveName(moveId) {
   return GOLD_MOVE_NAMES[moveId]?.name || null;
 }
 
+export function moveSlug(moveId) {
+  return GOLD_MOVE_NAMES[moveId]?.slug || null;
+}
+
 export function experienceForLevel(speciesId, level) {
   if (level <= 1) return 0;
   return GROWTH_CURVES[GOLD_GROWTH[speciesId].growth](level);
@@ -58,16 +63,20 @@ function learnset(speciesId, level) {
 }
 
 export function movesForLevel(speciesId, level) {
-  const ids = learnset(speciesId, level)
-    .filter(([, id]) => isSupportedWildMove(id))
+  const newestFirst = [...new Set(learnset(speciesId, level)
+    .filter(([, id]) => isSupportedCompanionMove(id))
     .sort((a, b) => a[0] - b[0])
-    .map(([, id]) => id);
-  const latest = [...new Set(ids.reverse())].slice(0, 4).reverse();
-  // 통통코처럼 아직 공격 기술이 없으면 발버둥으로라도 싸울 수 있게 한다(트레이너전은 도망칠 수 없다).
-  if (!latest.some((id) => getGen2MoveById(id).power > 0)) latest.splice(3, 1, STRUGGLE.id);
-  return latest.map((id) => {
+    .map(([, id]) => id)
+    .reverse())];
+  const isAttack = (id) => getGen2MoveById(id).power > 0;
+  // 변화기만 남지 않게 최근 공격 기술 두 개를 먼저 챙긴다. 하나도 없으면 발버둥으로 싸운다.
+  const attacks = newestFirst.filter(isAttack).slice(0, 2);
+  const chosen = new Set(attacks.length ? attacks : [STRUGGLE.id]);
+  for (const id of newestFirst) if (chosen.size < 4) chosen.add(id);
+  const order = [...newestFirst].reverse();
+  return [...chosen].sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((id) => {
     const { slug, name } = GOLD_MOVE_NAMES[id];
-    return { id, slug, name, effect: gen2BattleEffectForMove({ slug, type: getGen2MoveById(id).type }) };
+    return { id, slug, name, effect: gen2BattleEffectForMove({ ...getGen2MoveById(id), slug }) };
   });
 }
 
@@ -103,6 +112,7 @@ export function normalizeCollection(value) {
     party,
     seen: normalizeIds(value?.seen),
     caught: normalizeIds(value?.caught),
+    recentWild: normalizeIds(value?.recentWild).slice(-RECENT_WILD_LIMIT),
     bag: Object.fromEntries(Object.keys(ITEMS).map((item) => (
       [item, count(value?.bag?.[item], STARTING_BAG[item])]
     ))),
@@ -113,6 +123,10 @@ const withId = (ids, id) => (ids.includes(id) ? ids : [...ids, id]);
 
 export function recordSeen(collection, speciesId) {
   return { ...collection, seen: withId(collection.seen, speciesId) };
+}
+
+export function recordWildAppearance(collection, catalogId) {
+  return { ...collection, recentWild: [...collection.recentWild, catalogId].slice(-RECENT_WILD_LIMIT) };
 }
 
 export function isStorageFull(collection) {
@@ -196,9 +210,7 @@ export function itemsForDailyXp(before, after) {
     .filter(([, amount]) => amount > 0));
 }
 
-const WILD_SPECIES = [...new Set(Object.values(GOLD_STORY_WILD_ZONES).flat()
-  .flatMap(({ periods }) => Object.values(periods).flat())
-  .map(({ speciesId }) => speciesId))];
+const WILD_SPECIES = GOLD_WILD_CATALOG.map(({ id }) => id);
 
 function withEvolutions(speciesId) {
   const evolution = GOLD_GROWTH[speciesId].evolution;

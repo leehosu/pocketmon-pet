@@ -59,7 +59,7 @@
     .hpbox.hp-change{animation:hp-change .35s steps(2,end)}
     @keyframes hp-change{50%{opacity:.3}}
 
-    #trainer-party{position:absolute;z-index:4;right:24px;top:24px;display:flex;flex-direction:row-reverse;gap:3px}
+    #trainer-party{position:absolute;z-index:4;left:36px;top:93px;display:flex;gap:3px;mix-blend-mode:multiply}
     #trainer-party[hidden]{display:none}
     /* pret/pokegold gfx/battle/balls.png 원본 타일. */
     .party-ball{width:24px;height:24px;background:var(--balls) 0 0/96px 24px no-repeat;image-rendering:pixelated}
@@ -68,7 +68,7 @@
     /* 원작 타일맵처럼 2px 선을 3배 정수 배율로 표시한다. 작은 타일 이미지를 늘리지 않는다. */
     .frame{background:var(--paper);border:6px solid var(--ink);box-shadow:inset 0 0 0 3px var(--paper)}
     #textbox{position:absolute;z-index:5;left:0;top:288px;width:480px;height:144px;padding:12px 15px;
-      font-size:21px;line-height:30px;font-weight:900}
+      font-size:21px;line-height:30px;font-weight:900;word-break:keep-all}
     #textbox.hidden{display:none}
     #cursor{position:absolute;right:18px;bottom:12px;font-size:18px;animation:blink .8s steps(1,end) infinite}
     @keyframes blink{50%{opacity:0}}

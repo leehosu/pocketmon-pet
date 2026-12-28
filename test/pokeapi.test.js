@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  dexLine, spriteUrl, backSpriteUrl, cryUrl, pokemonUrl, pokemonSpeciesUrl, pokemonEncountersUrl,
+  dexLine, spriteUrl, backSpriteUrl, cryUrl, pokemonUrl, pokemonEncountersUrl,
   typeUrl, moveUrl, moveValueForVersion, SPRITE_BASE, BACK_SPRITE_BASE, CRY_BASE, API_BASE,
 } from '../src/core/pokeapi.js';
 
@@ -30,7 +30,6 @@ describe('pokeapi', () => {
 
   it('builds REST API URLs (pokemon/type/move)', () => {
     expect(pokemonUrl(25)).toBe(`${API_BASE}/pokemon/25`);
-    expect(pokemonSpeciesUrl(25)).toBe(`${API_BASE}/pokemon-species/25`);
     expect(pokemonEncountersUrl(25)).toBe(`${API_BASE}/pokemon/25/encounters`);
     expect(typeUrl('electric')).toBe(`${API_BASE}/type/electric`);
     expect(moveUrl('thunderbolt')).toBe(`${API_BASE}/move/thunderbolt`);

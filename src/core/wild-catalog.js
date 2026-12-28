@@ -1,88 +1,67 @@
-// AI-GENERATED: PokéAPI Gold 출현 기록과 레벨업 기술에서 야생전 입력을 만든다.
+// AI-GENERATED: 내 레벨에 맞는 야생 포켓몬을 Gold 출현 카탈로그에서 고른다.
+import { GOLD_GROWTH } from './data/gold-growth.generated.js';
 import { GOLD_WILD_CATALOG } from './data/gold-wild.generated.js';
-import { GOLD_STORY_WILD_ZONES } from './data/gold-story-wild.generated.js';
 import { goldTimePeriod, normalizeGoldTimePeriod } from './gold-time.js';
-import { ZEPHYR_BADGE, normalizeGymBadges } from './gym-challenge.js';
 import { isSupportedWildMove } from './gen2-battle.js';
-import { resourceId } from './gen2-data.js';
+
+const LEVEL_ABOVE = 2; // 원작 최저 레벨이 내 레벨보다 이만큼 높은 종까지 미리 나온다
+const LEVEL_BELOW = 4;
+const MIN_WILD_LEVEL = 2;
+const OUTGROWN_SPAN = 12; // 원작 최고 레벨을 지난 종은 이 간격마다 절반, 1/3…로 드물어진다
+const UNCAUGHT_BOOST = 2;
 
 function unitRandom(rng) {
   const value = Number(rng());
   return Math.max(0, Math.min(0.999999999, Number.isFinite(value) ? value : 0));
 }
 
-export function eligibleWildSpecies(playerLevel, catalog = GOLD_WILD_CATALOG) {
-  const level = Math.max(1, Math.min(100, Math.floor(Number(playerLevel) || 1)));
-  const lower = Math.max(1, level - 2);
-  const upper = Math.min(100, level + 2);
-  const overlapping = catalog.filter((entry) => entry.minLevel <= upper && entry.maxLevel >= lower);
-  if (overlapping.length) return overlapping;
-  // 원작 출현 레벨이 플레이어보다 모두 낮아지는 후반에는 가장 강한 야생군만 남긴다.
-  const available = catalog.filter((entry) => entry.minLevel <= upper);
-  const strongest = Math.max(0, ...available.map((entry) => entry.maxLevel));
-  return available.filter((entry) => entry.maxLevel === strongest);
-}
-
-export function chooseWildEncounter(playerLevel, rng = Math.random, catalog = GOLD_WILD_CATALOG) {
-  const level = Math.max(1, Math.min(100, Math.floor(Number(playerLevel) || 1)));
-  const candidates = eligibleWildSpecies(level, catalog);
-  if (!candidates.length) return null;
-  const row = candidates[Math.floor(unitRandom(rng) * candidates.length)];
-  const lower = Math.max(1, level - 2, row.minLevel);
-  const upper = Math.min(100, level + 2, row.maxLevel);
-  const wildLevel = upper < lower
-    ? row.maxLevel
-    : lower + Math.floor(unitRandom(rng) * (upper - lower + 1));
-  return { speciesId: row.id, level: wildLevel };
-}
-
 function weightedPick(rows, weightOf, rng) {
-  const total = rows.reduce((sum, row) => sum + Math.max(0, weightOf(row)), 0);
-  if (total <= 0) return null;
-  let cursor = unitRandom(rng) * total;
-  for (const row of rows) {
-    cursor -= Math.max(0, weightOf(row));
-    if (cursor < 0) return row;
+  const weights = rows.map(weightOf);
+  let cursor = unitRandom(rng) * weights.reduce((sum, weight) => sum + weight, 0);
+  for (let index = 0; index < rows.length; index += 1) {
+    cursor -= weights[index];
+    if (cursor < 0) return rows[index];
   }
-  return rows.at(-1) || null;
+  return rows.at(-1);
 }
 
-export function goldWildZoneForState(state) {
-  return normalizeGymBadges(state?.gymBadges).includes(ZEPHYR_BADGE) ? 'azalea' : 'violet';
+// 원작 확률(1~70%)을 그대로 쓰면 희귀종은 사실상 못 만난다. 제곱근으로 차이를 줄인다.
+function encounterWeight(row, level, caught) {
+  const outgrown = Math.max(0, level - row.maxLevel);
+  return Math.sqrt(row.rarity) / (1 + outgrown / OUTGROWN_SPAN) * (caught.has(row.id) ? 1 : UNCAUGHT_BOOST);
 }
 
-export function chooseGoldStoryEncounter(state, options = {}) {
+// 진화 레벨을 넘긴 야생은 반반 확률로 진화한 모습이다.
+function grownSpecies(speciesId, level, rng) {
+  const { evolution } = GOLD_GROWTH[speciesId];
+  if (!evolution || level < evolution.level || unitRandom(rng) < 0.5) return speciesId;
+  return grownSpecies(evolution.to, level, rng);
+}
+
+export function eligibleWildSpecies(level, period, recent = []) {
+  const eligible = GOLD_WILD_CATALOG.filter((row) => row.minLevel <= level + LEVEL_ABOVE && row.periods.includes(period));
+  const fresh = eligible.filter(({ id }) => !recent.includes(id));
+  return fresh.length ? fresh : eligible;
+}
+
+export function chooseWildEncounter(state, options = {}) {
   const rng = options.rng || Math.random;
   const period = normalizeGoldTimePeriod(options.period) || goldTimePeriod(options.now);
-  const zone = goldWildZoneForState(state);
-  const maps = GOLD_STORY_WILD_ZONES[zone] || [];
-  const selectedMap = weightedPick(maps, (entry) => entry.rate, rng);
-  const slot = selectedMap && weightedPick(selectedMap.periods[period] || [], (entry) => entry.weight, rng);
-  if (!slot) return null;
-  return {
-    speciesId: slot.speciesId,
-    level: slot.level,
-    mapId: selectedMap.id,
-    period,
-    zone,
-  };
+  const partnerLevel = Math.max(1, Math.floor(Number(state.level) || 1));
+  const caught = new Set(state.collection.caught);
+  const row = weightedPick(
+    eligibleWildSpecies(partnerLevel, period, state.collection.recentWild),
+    (entry) => encounterWeight(entry, partnerLevel, caught),
+    rng,
+  );
+  const lowest = Math.max(MIN_WILD_LEVEL, partnerLevel - LEVEL_BELOW);
+  const level = lowest + Math.floor(unitRandom(rng) * (Math.max(lowest, partnerLevel) - lowest + 1));
+  return { catalogId: row.id, speciesId: grownSpecies(row.id, level, rng), level, period };
 }
 
-export function goldSilverLevelMoveIds(pokemon, level) {
-  const learned = [];
-  for (const [order, entry] of (pokemon?.moves || []).entries()) {
-    const moveId = resourceId(entry.move);
-    if (!moveId) continue;
-    for (const detail of entry.version_group_details || []) {
-      if (detail.version_group?.name !== 'gold-silver') continue;
-      if (detail.move_learn_method?.name !== 'level-up') continue;
-      if (Number(detail.level_learned_at) > level) continue;
-      learned.push({ id: moveId, level: Number(detail.level_learned_at) || 0, order });
-    }
-  }
-  learned.sort((a, b) => a.level - b.level || a.order - b.order);
-  const latest = learned.slice(-4);
-  return [...new Set(latest.map((entry) => entry.id))].filter((id) => isSupportedWildMove(id));
+// 원작처럼 그 레벨까지 배운 기술 중 마지막 네 개를 쓴다. 엔진에 없는 효과는 뺀다.
+export function wildMoveIds(speciesId, level) {
+  const learned = GOLD_GROWTH[speciesId].moves.filter(([learnedAt]) => learnedAt <= level)
+    .sort((a, b) => a[0] - b[0]).map(([, id]) => id);
+  return [...new Set(learned.reverse())].slice(0, 4).reverse().filter((id) => isSupportedWildMove(id));
 }
-
-export { GOLD_WILD_CATALOG, GOLD_STORY_WILD_ZONES };

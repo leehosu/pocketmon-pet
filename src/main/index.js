@@ -20,12 +20,12 @@ import {
   dexLine, spriteUrl, backSpriteUrl, cryUrl, pokemonUrl, moveUrl, moveValueForVersion,
 } from '../core/pokeapi.js';
 import {
-  GEN2_EFFECTS, gen2BattleEffectForMove, gen2SkillsForStage,
+  GEN2_EFFECTS, gen2BattleEffectForMove, gen2SkillsForStage, partnerBattleMoves,
 } from '../core/gsc-moves.js';
 import {
-  BATTLE_ACTION_MS, BATTLE_DETAIL_MS, battleEventSchedule, battleTimelineDuration,
+  BATTLE_ACTION_MS, BATTLE_DETAIL_MS, TRAINER_WIN_LINE_MS, battleEventSchedule, battleTimelineDuration,
 } from '../core/battle-timeline.js';
-import { applyBattleExperience, localDateKey } from '../core/xp-engine.js';
+import { applyBattleExperience, localDateKey, partnerWildExperience } from '../core/xp-engine.js';
 import {
   createBattleProfile,
   ensureBattleProfile,
@@ -39,40 +39,31 @@ import {
   nextEncounterDelayMs,
   wildAppearanceDurationMs,
 } from '../core/encounter-scheduler.js';
-import { chooseGoldStoryEncounter } from '../core/wild-catalog.js';
+import { chooseWildEncounter } from '../core/wild-catalog.js';
 import { cachePokemonSprites, cachedPokemonSprite, prepareWildPokemon } from './wild-service.js';
 import { createSessionScanner } from './session-scanner.js';
 import { HOOK_SCRIPT, createHookInstaller } from './hook-installer.js';
 import { createCollectionWindow } from './collection-window.js';
 import { battleActionError } from '../core/battle-actions.js';
 import {
-  addCaughtPokemon, awardExperience, changeItem, isStorageFull, levelForExperience, movesForLevel, partyPokemon,
-  recordSeen, speciesName,
+  addCaughtPokemon, awardExperience, changeItem, isStorageFull, levelForExperience, moveSlug, movesForLevel,
+  partyPokemon, recordSeen, recordWildAppearance, speciesName,
 } from '../core/collection.js';
+import { getGen2MoveById } from '../core/gen2-data.js';
 import { battleWindowBounds } from '../core/battle-window-bounds.js';
 import { gymLeaderWindowBounds } from '../core/gym-leader-window-bounds.js';
 import {
-  BUGSY_CHALLENGE,
-  FALKNER_CHALLENGE,
-  FALKNER_APPEARANCE_MS,
-  FALKNER_LOSS_RETRY_MS,
-  FALKNER_RETRY_MS,
-  awardHiveBadge,
-  awardZephyrBadge,
-  canChallengeFalkner,
-  falknerAppearanceDelayMs,
+  CHALLENGES,
+  TRAINER_APPEARANCE_MS,
+  TRAINER_LOSS_RETRY_MS,
+  TRAINER_RETRY_MS,
+  readyChallenge,
+  recordChallengeVictory,
+  trainerAppearanceDelayMs,
   trainerBattleExperience,
-} from '../core/gym-challenge.js';
+} from '../core/league.js';
 import {
-  ROCKET_GRUNTS,
-  canChallengeBugsy,
-  currentRocketGrunt,
-  recordRocketGruntVictory,
-} from '../core/azalea-story.js';
-import {
-  BUGSY_SPRITE_DATA_URL,
   CHRIS_BACK_SPRITE_DATA_URL,
-  FALKNER_SPRITE_DATA_URL,
   ROCKET_GRUNT_F_SPRITE_DATA_URL,
   ROCKET_GRUNT_M_SPRITE_DATA_URL,
 } from '../renderer/trainer-sprites.js';
@@ -87,7 +78,7 @@ const HUD_HEIGHT = 28;
 const WINDOW_HEIGHT = WINDOW_SIZE + HUD_HEIGHT;
 // 더블클릭 상세 패널(상태 + 기술 버튼)을 담기 위해 창을 잠깐 확장할 크기(닫으면 WINDOW_SIZE로 원복).
 const DETAIL_WIDTH = 210;
-const DETAIL_HEIGHT = 372;
+const DETAIL_HEIGHT = 388;
 // 기술 이펙트 오버레이 자동 종료 시간.
 const EFFECT_DURATION_MS = 2800;
 const POKEGOLD_EFFECT_DURATION_MS = 4300;
@@ -155,6 +146,8 @@ let gymLeaderPreparing = false;
 let encounterExpiryTimer = null;
 let gymLeaderExpiryTimer = null;
 let nextGymLeaderAt = 0;
+let lastTrainerCallError = null;
+let trainerBlockedUntil = 0; // 패배 후 다시 부를 수 있는 시각
 let battleTurnTimer = null;
 let battleEffectTimers = [];
 const pendingSpriteLines = new Set();
@@ -169,6 +162,8 @@ const collectionWindow = createCollectionWindow({
   getState: () => state,
   updateCollection,
   partnerSprite: spriteDataUrl,
+  trainerCallError,
+  callTrainer,
 });
 
 // ---- readEvents(): hook이 append하는 서명된 events.jsonl을 증분 읽기 + 검증 ----
@@ -632,28 +627,13 @@ function refreshCustomSpritesIfChanged() {
   return loadCustomSprites(dir);
 }
 
-// ---- AI-GENERATED: 조건 달성 시 펫 옆에 직접 등장하는 관장·로켓단 스토리 이벤트 ----
-function nextTrainerChallenge() {
-  if (canChallengeFalkner(state)) {
-    return { ...FALKNER_CHALLENGE, sprite: FALKNER_SPRITE_DATA_URL, trainerClass: `체육관 관장 ${FALKNER_CHALLENGE.name}` };
-  }
-  const grunt = currentRocketGrunt(state);
-  if (grunt) {
-    return {
-      ...grunt,
-      dvs: { attack: 9, defense: 10, speed: 7, special: 7 },
-      sprite: grunt.gender === 'f' ? ROCKET_GRUNT_F_SPRITE_DATA_URL : ROCKET_GRUNT_M_SPRITE_DATA_URL,
-      trainerClass: '로켓단 조무래기',
-    };
-  }
-  if (canChallengeBugsy(state)) {
-    return { ...BUGSY_CHALLENGE, sprite: BUGSY_SPRITE_DATA_URL, trainerClass: `체육관 관장 ${BUGSY_CHALLENGE.name}` };
-  }
-  return null;
+// ---- AI-GENERATED: 조건 달성 시 펫 옆에 직접 등장하는 관장·로켓단·사천왕 ----
+function trainerSprite({ sprite, gender }) {
+  return sprite || (gender === 'f' ? ROCKET_GRUNT_F_SPRITE_DATA_URL : ROCKET_GRUNT_M_SPRITE_DATA_URL);
 }
 
-function scheduleNextGymLeader(now = Date.now(), delay = falknerAppearanceDelayMs(Math.random)) {
-  nextGymLeaderAt = nextTrainerChallenge() ? now + Math.max(0, delay) : 0;
+function scheduleNextGymLeader(now = Date.now(), delay = trainerAppearanceDelayMs(Math.random)) {
+  nextGymLeaderAt = readyChallenge(state) ? now + Math.max(0, delay) : 0;
 }
 
 function clearGymLeaderExpiry() {
@@ -671,7 +651,7 @@ function closeGymLeaderWindow() {
 function finishUnclaimedGymLeader() {
   closeGymLeaderWindow();
   currentGymEncounter = null;
-  scheduleNextGymLeader(Date.now(), FALKNER_RETRY_MS);
+  scheduleNextGymLeader(Date.now(), TRAINER_RETRY_MS);
 }
 
 function sendGymLeaderState() {
@@ -683,7 +663,7 @@ function sendGymLeaderState() {
     role: challenge.role,
     line: challenge.line,
     action: challenge.action,
-    sprite: challenge.sprite,
+    sprite: trainerSprite(challenge),
     expiresAt: currentGymEncounter.expiresAt,
     busy: gymLeaderPreparing,
     error: currentGymEncounter.error || null,
@@ -724,7 +704,7 @@ function createGymLeaderWindow(encounter) {
     clearGymLeaderExpiry();
     if (currentGymEncounter && !currentBattle) {
       currentGymEncounter = null;
-      scheduleNextGymLeader(Date.now(), FALKNER_RETRY_MS);
+      scheduleNextGymLeader(Date.now(), TRAINER_RETRY_MS);
     }
   });
   gymLeaderExpiryTimer = setTimeout(() => {
@@ -734,12 +714,12 @@ function createGymLeaderWindow(encounter) {
 
 function prepareAndShowTrainer(forcedChallenge = null) {
   if (encounterPreparing || gymLeaderPreparing || currentGymEncounter || currentEncounter || currentBattle || !state?.hatched) return;
-  const challenge = forcedChallenge || nextTrainerChallenge();
+  const challenge = forcedChallenge || readyChallenge(state);
   if (!challenge) return;
   nextGymLeaderAt = 0;
   currentGymEncounter = {
     id: randomUUID(),
-    expiresAt: Date.now() + FALKNER_APPEARANCE_MS,
+    expiresAt: Date.now() + TRAINER_APPEARANCE_MS,
     error: null,
     challenge,
   };
@@ -769,6 +749,7 @@ async function acceptTrainerChallenge(encounterId) {
         ...member,
         dvs: { ...challenge.dvs },
         moveIds: [...(member.moveIds || prepared.moveIds)],
+        smart: challenge.smart,
       };
     }));
     if (!currentGymEncounter || currentGymEncounter.id !== acceptedId || currentBattle) return;
@@ -788,8 +769,27 @@ async function acceptTrainerChallenge(encounterId) {
   }
 }
 
+function blockTrainerAfterLoss() {
+  trainerBlockedUntil = Date.now() + TRAINER_LOSS_RETRY_MS;
+  scheduleNextGymLeader(Date.now(), TRAINER_LOSS_RETRY_MS);
+}
+
+// 스토리 탭에서 지금 부를 수 없는 이유. 부를 수 있으면 null.
+function trainerCallError() {
+  if (!readyChallenge(state)) return '아직 조건을 채우지 못했습니다';
+  if (currentBattle || currentEncounter || currentGymEncounter || encounterPreparing) return '다른 만남이 진행 중입니다';
+  const minutes = Math.ceil((trainerBlockedUntil - Date.now()) / 60_000);
+  return minutes > 0 ? `포켓몬이 쉬고 있습니다. ${minutes}분 뒤에 다시 도전하세요` : null;
+}
+
+function callTrainer() {
+  const error = trainerCallError();
+  if (!error) prepareAndShowTrainer();
+  return error;
+}
+
 function runGymLeaderScheduler(now = Date.now()) {
-  if (!nextTrainerChallenge()) {
+  if (!readyChallenge(state)) {
     nextGymLeaderAt = 0;
     return;
   }
@@ -883,11 +883,7 @@ async function prepareAndShowWildEncounter(force = false) {
   encounterPreparing = true;
   nextEncounterAt = 0;
   try {
-    const selected = chooseGoldStoryEncounter(state, {
-      rng: Math.random,
-      period: process.env.POCKETMON_FORCE_TIME,
-    });
-    if (!selected) throw new Error('No eligible Gold encounter');
+    const selected = chooseWildEncounter(state, { period: process.env.POCKETMON_FORCE_TIME });
     const prepared = await prepareWildPokemon({ cacheDir: dataDir(), ...selected });
     if (currentEncounter || currentGymEncounter || currentBattle || !state?.hatched) return;
     const duration = wildAppearanceDurationMs(Math.random);
@@ -897,6 +893,7 @@ async function prepareAndShowWildEncounter(force = false) {
       ...prepared,
       expiresAt: Date.now() + duration,
     };
+    updateCollection(recordWildAppearance(state.collection, selected.catalogId));
     createWildWindow(currentEncounter);
   } catch {
     scheduleNextEncounter();
@@ -938,6 +935,7 @@ function battlePayload(events = [], previousBattle = null) {
     trainerClass: currentBattle.trainerClass,
     trainerSprite: currentBattle.trainerSprite,
     playerTrainerSprite: currentBattle.playerTrainerSprite,
+    trainerWinLine: currentBattle.challenge?.winLine,
     trainerHasNext: currentBattle.kind === 'trainer'
       && currentBattle.battle.winner === 'player'
       && currentBattle.teamIndex < currentBattle.team.length - 1,
@@ -972,16 +970,13 @@ function finishBattleSession() {
   battleTurnTimer = null;
   clearBattleEffects(true);
   const win = battleWindow;
-  const wasTrainerBattle = currentBattle?.kind === 'trainer';
-  const trainerWon = wasTrainerBattle && currentBattle?.battle.winner === 'player';
+  const lostToTrainer = currentBattle?.kind === 'trainer' && currentBattle.battle.winner !== 'player';
   battleWindow = null;
   restorePetWindow();
   currentBattle = null;
   if (win && !win.isDestroyed()) win.close();
   nextEncounterAt = 0;
-  if (wasTrainerBattle && !trainerWon) {
-    scheduleNextGymLeader(Date.now(), FALKNER_LOSS_RETRY_MS);
-  }
+  if (lostToTrainer) blockTrainerAfterLoss();
 }
 
 function createBattleWindow(anchorBounds) {
@@ -1021,14 +1016,11 @@ function createBattleWindow(anchorBounds) {
     if (battleTurnTimer) clearTimeout(battleTurnTimer);
     battleTurnTimer = null;
     clearBattleEffects(true);
-    const wasTrainerBattle = currentBattle?.kind === 'trainer';
-    const trainerWon = wasTrainerBattle && currentBattle?.battle.winner === 'player';
+    const lostToTrainer = currentBattle?.kind === 'trainer' && currentBattle.battle.winner !== 'player';
     restorePetWindow();
     currentBattle = null;
     nextEncounterAt = 0;
-    if (wasTrainerBattle && !trainerWon) {
-      scheduleNextGymLeader(Date.now(), FALKNER_LOSS_RETRY_MS);
-    }
+    if (lostToTrainer) blockTrainerAfterLoss();
   });
 }
 
@@ -1061,8 +1053,8 @@ function withDvs(encounter) {
   return { ...encounter, dvs: encounter.dvs || createBattleProfile(Math.random).dvs };
 }
 
-function enemyCombatant({ speciesId, name, level, dvs, moveIds }) {
-  return { speciesId, name, level, dvs, statExp: {}, moves: moveIds };
+function enemyCombatant({ speciesId, name, level, dvs, moveIds, smart }) {
+  return { speciesId, name, level, dvs, statExp: {}, moves: moveIds, smart };
 }
 
 function partnerForBattle() {
@@ -1075,7 +1067,7 @@ function partnerForBattle() {
     level: state.level,
     dvs: state.battleProfile.dvs,
     statExp: state.battleProfile.statExp,
-    moves: gen2SkillsForStage(state.species, stage),
+    moves: partnerBattleMoves(state.species, stage),
     sprite: back || spriteDataUrl(state.species, stage),
     spriteIsBack: Boolean(back),
   };
@@ -1139,10 +1131,10 @@ function startTrainerBattle(team, anchorBounds, challenge) {
     ...prepared,
     kind: 'trainer',
     canRun: false,
-    trainerId: challenge.id,
+    challenge,
     trainerName: challenge.name,
     trainerClass: challenge.trainerClass,
-    trainerSprite: challenge.sprite,
+    trainerSprite: trainerSprite(challenge),
     playerTrainerSprite: CHRIS_BACK_SPRITE_DATA_URL,
     team,
     teamIndex: 0,
@@ -1154,6 +1146,10 @@ function startTrainerBattle(team, anchorBounds, challenge) {
   };
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   createBattleWindow(anchorBounds);
+}
+
+function trainerWinLineShown() {
+  return currentBattle.kind === 'trainer' && currentBattle.battle.winner === 'player';
 }
 
 function trainerHasNextOpponent() {
@@ -1188,9 +1184,10 @@ function commitBattleOutcome() {
   currentBattle.outcomeCommitted = true;
   if (currentBattle.battle.winner === 'player') {
     const defeated = currentBattle.kind === 'trainer' ? currentBattle.team : [currentBattle.encounter];
-    const reward = currentBattle.kind === 'trainer'
+    const fullReward = currentBattle.kind === 'trainer'
       ? trainerBattleExperience(defeated, wildBattleExperience)
       : wildBattleExperience(currentBattle.encounter.speciesId, currentBattle.encounter.level);
+    const reward = currentBattle.kind === 'trainer' ? fullReward : partnerWildExperience(state.level, fullReward);
     let battleProfile = state.battleProfile;
     for (const opponent of defeated) {
       battleProfile = recordBattleVictory(battleProfile, opponent.speciesId);
@@ -1200,34 +1197,19 @@ function commitBattleOutcome() {
     state = applied.state;
     currentBattle.reward = reward;
     currentBattle.resultChanges = { ...applied.changes, battleWon: true };
-    if (currentBattle.kind === 'trainer' && currentBattle.trainerId === FALKNER_CHALLENGE.id) {
-      state = awardZephyrBadge(state);
-      currentBattle.resultChanges = {
-        ...currentBattle.resultChanges,
-        gymWon: true,
-        badgeEarned: FALKNER_CHALLENGE.badgeName,
-      };
-    } else if (currentBattle.kind === 'trainer' && currentBattle.trainerId.startsWith('rocket-grunt-')) {
-      state = recordRocketGruntVictory(state, currentBattle.trainerId);
-      currentBattle.resultChanges = {
-        ...currentBattle.resultChanges,
-        storyWon: true,
-      };
-    } else if (currentBattle.kind === 'trainer' && currentBattle.trainerId === BUGSY_CHALLENGE.id) {
-      state = awardHiveBadge(state);
-      currentBattle.resultChanges = {
-        ...currentBattle.resultChanges,
-        gymWon: true,
-        badgeEarned: BUGSY_CHALLENGE.badgeName,
-      };
+    if (currentBattle.kind === 'trainer') {
+      const { badgeName, kind } = currentBattle.challenge;
+      state = recordChallengeVictory(state, currentBattle.challenge.id);
+      if (badgeName) currentBattle.resultChanges.badgeEarned = badgeName;
+      if (kind === 'champion') currentBattle.resultChanges.becameChampion = true;
     }
-    // 싸움에 나와 끝까지 서 있던 동료는 파트너와 같은 경험치를 각자 받는다.
+    // 싸움에 나와 끝까지 서 있던 동료는 원작 경험치를 각자 전부 받는다.
     const fighters = currentBattle.battle.party
       .map((member, index) => (member.participated && member.hp > 0 ? currentBattle.roster[index].id : null))
       .filter(Boolean);
     state = {
       ...state,
-      collection: awardExperience(state.collection, fighters, reward, defeated.map(({ speciesId }) => speciesId)),
+      collection: awardExperience(state.collection, fighters, fullReward, defeated.map(({ speciesId }) => speciesId)),
     };
   } else if (currentBattle.battle.winner === 'caught') {
     const { speciesId, name, level, dvs } = currentBattle.encounter;
@@ -1253,12 +1235,10 @@ function moveEventsUntilNextAction(events, index) {
 function effectForMoveEvent(event) {
   if (!currentBattle || event.kind !== 'move') return null;
   if (event.actor === 'player') {
-    return activeRosterEntry().moves.find((entry) => entry.slug === event.moveSlug)?.effect || null;
+    const own = activeRosterEntry().moves.find((entry) => entry.slug === event.moveSlug);
+    if (own) return own.effect;
   }
-  const move = currentBattle.battle.enemy.moves.find((entry) => (
-    (event.moveSlug && entry.slug === event.moveSlug) || entry.id === event.moveId
-  ));
-  return gen2BattleEffectForMove(move);
+  return gen2BattleEffectForMove({ ...getGen2MoveById(event.moveId), slug: moveSlug(event.moveId) });
 }
 
 function playResolvedBattleEffects(events) {
@@ -1305,7 +1285,8 @@ function resolveBattleAction(payload) {
   const effectsEnd = lastEffectAt + BATTLE_ACTION_MS;
   const resultDelay = Math.max(
     effectsEnd,
-    timelineEnd + (currentBattle.battle.winner ? RESULT_HOLD_MS : BATTLE_DETAIL_MS),
+    timelineEnd + (currentBattle.battle.winner ? RESULT_HOLD_MS : BATTLE_DETAIL_MS)
+      + (currentBattle.outcomeCommitted && trainerWinLineShown() ? TRAINER_WIN_LINE_MS : 0),
   );
   battleTurnTimer = setTimeout(() => {
     battleTurnTimer = null;
@@ -1326,7 +1307,10 @@ function runTick() {
   state = result.state;
   saveState(dataDir(), state);
   driftWindow(result.activity);
-  if (Object.keys(result.changes.items).length) collectionWindow.refresh();
+  // 만남이 끝나거나 휴식 시간이 줄면 스토리 탭의 도전 버튼도 따라 바뀌어야 한다.
+  const callError = trainerCallError();
+  if (Object.keys(result.changes.items).length || callError !== lastTrainerCallError) collectionWindow.refresh();
+  lastTrainerCallError = callError;
   const customSprites = refreshCustomSpritesIfChanged();
   if (customSprites) result.customSprites = customSprites; // 최초 1회 + 변경 시에만 포함
   attachCry(result); // 종/단계 바뀌었고 파일 준비되면 울음소리 data URL 전달
@@ -1421,7 +1405,7 @@ function createTray() {
   // 훅 등록 상태가 앱 밖에서도 바뀔 수 있어 메뉴는 열 때마다 새로 만든다.
   const openMenu = () => tray.popUpContextMenu(Menu.buildFromTemplate([
     { label: '상태 보기', click: () => sendMenuCommand('showStatus') },
-    { label: '포켓몬·도감·가방', click: () => collectionWindow.open() },
+    { label: '스토리·포켓몬·도감·가방', click: () => collectionWindow.open() },
     { label: '첫 만남 다시보기', click: () => sendMenuCommand('replayIntro') },
     { type: 'separator' },
     {
@@ -1543,24 +1527,8 @@ app.whenReady().then(() => {
   ipcMain.on('pkmn:open-collection', () => collectionWindow.open());
   scheduleNextEncounter();
   scheduleNextGymLeader();
-  if (process.env.POCKETMON_FORCE_GYM === '1') {
-    const challenge = { ...FALKNER_CHALLENGE, sprite: FALKNER_SPRITE_DATA_URL, trainerClass: `체육관 관장 ${FALKNER_CHALLENGE.name}` };
-    setTimeout(() => prepareAndShowTrainer(challenge), 1_500);
-  }
-  if (process.env.POCKETMON_FORCE_BUGSY === '1') {
-    const challenge = { ...BUGSY_CHALLENGE, sprite: BUGSY_SPRITE_DATA_URL, trainerClass: `체육관 관장 ${BUGSY_CHALLENGE.name}` };
-    setTimeout(() => prepareAndShowTrainer(challenge), 1_500);
-  }
-  if (/^[1-4]$/.test(process.env.POCKETMON_FORCE_STORY || '')) {
-    const grunt = ROCKET_GRUNTS[Number(process.env.POCKETMON_FORCE_STORY) - 1];
-    const challenge = {
-      ...grunt,
-      dvs: { attack: 9, defense: 10, speed: 7, special: 7 },
-      sprite: grunt.gender === 'f' ? ROCKET_GRUNT_F_SPRITE_DATA_URL : ROCKET_GRUNT_M_SPRITE_DATA_URL,
-      trainerClass: '로켓단 조무래기',
-    };
-    setTimeout(() => prepareAndShowTrainer(challenge), 1_500);
-  }
+  const forcedTrainer = CHALLENGES.find(({ id }) => id === process.env.POCKETMON_FORCE_TRAINER);
+  if (forcedTrainer) setTimeout(() => prepareAndShowTrainer(forcedTrainer), 1_500);
   if (process.env.POCKETMON_FORCE_ENCOUNTER === '1') {
     setTimeout(() => prepareAndShowWildEncounter(true), 1500);
   }

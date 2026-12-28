@@ -1,4 +1,4 @@
-// AI-GENERATED: pret/pokegold의 포획률·성장곡선·레벨 진화·레벨 기술과 PokéAPI 한글 이름을 정적 표로 변환한다.
+// AI-GENERATED: pret/pokegold의 포획률·성별 비율·성장곡선·레벨 진화·레벨 기술과 PokéAPI 한글 이름을 정적 표로 변환한다.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,9 +43,10 @@ function parseBaseStats() {
     const source = readFileSync(join(dir, file), 'utf8');
     const id = Number(source.match(/^\s*db\s+[A-Z0-9_]+\s*;\s*(\d+)/m)?.[1]);
     const catchRate = Number(source.match(/^\s*db\s+(\d+)\s*;\s*catch rate/m)?.[1]);
+    const gender = source.match(/^\s*db\s+GENDER_(\w+)/m)?.[1];
     const growth = source.match(/^\s*db\s+GROWTH_([A-Z_]+)/m)?.[1];
-    if (!id || !catchRate || !growth) throw new Error(`지원하지 않는 base stat 파일: ${file}`);
-    result.set(id, { catchRate, growth });
+    if (!id || !catchRate || !growth || !gender) throw new Error(`지원하지 않는 base stat 파일: ${file}`);
+    result.set(id, { catchRate, gender, growth });
   }
   return result;
 }
