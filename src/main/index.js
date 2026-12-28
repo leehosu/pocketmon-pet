@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, Menu, screen, nativeImage, ipcMain } from 'electron';
+import { app, BrowserWindow, Tray, Menu, screen, nativeImage, ipcMain, dialog } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
@@ -42,6 +42,7 @@ import {
 import { chooseGoldStoryEncounter } from '../core/wild-catalog.js';
 import { prepareWildPokemon } from './wild-service.js';
 import { createSessionScanner } from './session-scanner.js';
+import { HOOK_SCRIPT, createHookInstaller } from './hook-installer.js';
 import { battleWindowBounds } from '../core/battle-window-bounds.js';
 import { gymLeaderWindowBounds } from '../core/gym-leader-window-bounds.js';
 import {
@@ -151,6 +152,13 @@ let nextGymLeaderAt = 0;
 let battleTurnTimer = null;
 let battleEffectTimers = [];
 const pendingSpriteLines = new Set();
+
+const HOOK_SETTINGS_FILE = join(homedir(), '.claude', 'settings.json');
+const hookInstaller = createHookInstaller({
+  settingsFile: HOOK_SETTINGS_FILE,
+  sourceScript: join(__dirname, '../../hook', HOOK_SCRIPT),
+  dataDir: dataDir(),
+});
 
 // ---- readEvents(): hook이 append하는 서명된 events.jsonl을 증분 읽기 + 검증 ----
 // 서명(sig)이 없거나 위조된 이벤트는 조용히 버린다(치팅 방지) — 앱이 XP의 유일한 권위.
@@ -1322,19 +1330,47 @@ function sendMenuCommand(command) {
   });
 }
 
+async function toggleHooks() {
+  const installed = hookInstaller.isInstalled();
+  const { response } = await dialog.showMessageBox({
+    type: 'question',
+    buttons: [installed ? '해제' : '연결', '취소'],
+    defaultId: 0,
+    cancelId: 1,
+    message: installed ? 'Claude Code 훅을 해제할까요?' : 'Claude Code 훅을 연결할까요?',
+    detail: `${HOOK_SETTINGS_FILE}의 hooks에서 이 앱의 항목만 ${installed ? '지웁니다' : '추가합니다'}. `
+      + '바꾸기 전 파일은 settings.json.pocketmon-backup으로 남깁니다.',
+  });
+  if (response !== 0) return;
+  try {
+    if (installed) hookInstaller.uninstall();
+    else hookInstaller.install();
+  } catch (error) {
+    dialog.showErrorBox('Claude Code 설정을 바꾸지 못했습니다', `${error.message}\n설정 파일은 그대로 두었습니다.`);
+  }
+}
+
 function createTray() {
   const icon = nativeImage.createFromBuffer(Buffer.from(TRAY_ICON_PNG_BASE64, 'base64'));
   tray = new Tray(icon);
   tray.setToolTip('포켓몬 버디');
-  const menu = Menu.buildFromTemplate([
+  // 훅 등록 상태가 앱 밖에서도 바뀔 수 있어 메뉴는 열 때마다 새로 만든다.
+  const openMenu = () => tray.popUpContextMenu(Menu.buildFromTemplate([
     { label: '상태 보기', click: () => sendMenuCommand('showStatus') },
     { label: '첫 만남 다시보기', click: () => sendMenuCommand('replayIntro') },
+    { type: 'separator' },
+    {
+      label: 'Claude Code 훅 연결',
+      type: 'checkbox',
+      checked: hookInstaller.isInstalled(),
+      click: toggleHooks,
+    },
     { label: '포켓몬 데이터 받기(PokéAPI)', click: () => { if (state?.hatched) fetchPokeApiRoster(); } },
     { type: 'separator' },
     { label: '종료', click: () => app.quit() },
-  ]);
-  tray.on('right-click', () => tray.popUpContextMenu(menu));
-  tray.on('click', () => tray.popUpContextMenu(menu));
+  ]));
+  tray.on('right-click', openMenu);
+  tray.on('click', openMenu);
 }
 
 app.whenReady().then(() => {
