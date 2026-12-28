@@ -41,6 +41,7 @@ import {
 } from '../core/encounter-scheduler.js';
 import { chooseGoldStoryEncounter } from '../core/wild-catalog.js';
 import { prepareWildPokemon } from './wild-service.js';
+import { createSessionScanner } from './session-scanner.js';
 import { battleWindowBounds } from '../core/battle-window-bounds.js';
 import { gymLeaderWindowBounds } from '../core/gym-leader-window-bounds.js';
 import {
@@ -219,42 +220,15 @@ function readEvents() {
   return out;
 }
 
-// ---- readSessionEvents(sinceTs): Claude Code 자신의 세션 로그(권위 소스, 서명 불요) ----
-function listJsonlFilesRecursive(dir) {
-  let entries;
-  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
-  const out = [];
-  for (const ent of entries) {
-    const full = join(dir, ent.name);
-    if (ent.isDirectory()) out.push(...listJsonlFilesRecursive(full));
-    else if (ent.isFile() && ent.name.endsWith('.jsonl')) out.push(full);
-  }
-  return out;
-}
-
-// 한 로그 루트를 재귀 스캔해 (parser로) 토큰 이벤트를 뽑는다. floor 이전 파일은 mtime으로 건너뜀.
-function scanSessionRoot(root, floor, parser) {
-  if (!existsSync(root)) return [];
-  const events = [];
-  for (const file of listJsonlFilesRecursive(root)) {
-    let st;
-    try { st = statSync(file); } catch { continue; }
-    if (st.mtimeMs < floor) continue; // 이 파일에 floor 이후 새 내용이 없음
-    let content;
-    try { content = readFileSync(file, 'utf8'); } catch { continue; }
-    events.push(...parser(content.split('\n'), floor));
-  }
-  return events;
-}
-
 // 권위 토큰 소스: Claude Code(~/.claude/projects) + Codex(~/.codex/sessions) 세션 로그.
 // 두 소스의 ts는 모두 ISO(Date.parse)라 lastSessionTs 커서·일일 상한을 그대로 공유한다.
+const scanSessions = createSessionScanner([
+  { dir: join(homedir(), '.claude', 'projects'), parse: parseSessionLines },
+  { dir: join(homedir(), '.codex', 'sessions'), parse: parseCodexLines },
+]);
+
 function readSessionEvents(sinceTs) {
-  const floor = sessionScanFloor(sinceTs, FIRST_RUN_FLOOR);
-  return [
-    ...scanSessionRoot(join(homedir(), '.claude', 'projects'), floor, parseSessionLines),
-    ...scanSessionRoot(join(homedir(), '.codex', 'sessions'), floor, parseCodexLines),
-  ];
+  return scanSessions(sessionScanFloor(sinceTs, FIRST_RUN_FLOOR));
 }
 
 // ---- 창 드리프트: busy(달리기)면 크게, idle이면 가끔 조금 이동, 화면 경계에서 반전 ----
