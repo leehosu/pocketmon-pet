@@ -1,15 +1,11 @@
-// AI-GENERATED: macOS GitHub Release와 Homebrew Cask가 공유하는 패키징 설정.
-const hasAppleIdNotarization = Boolean(
-  process.env.APPLE_ID
-  && process.env.APPLE_APP_SPECIFIC_PASSWORD
-  && process.env.APPLE_TEAM_ID,
-);
-
+// AI-GENERATED: macOS GitHub Release와 Homebrew Formula가 공유하는 패키징 설정.
 module.exports = {
   appId: 'com.leehosu.pocketmonpet',
   productName: 'Pocketmon Pet',
   asar: true,
   artifactName: 'Pocketmon-Pet-${version}-${arch}.${ext}',
+  // 업로드는 워크플로가 한다. 비워 두면 자동 업데이트 정보를 만들다가 빌드가 실패한다.
+  publish: null,
   directories: {
     output: 'dist',
     buildResources: 'build',
@@ -22,15 +18,10 @@ module.exports = {
   mac: {
     category: 'public.app-category.developer-tools',
     icon: 'build/icon.png',
-    hardenedRuntime: true,
-    notarize: hasAppleIdNotarization,
-    target: [
-      { target: 'dmg', arch: ['universal'] },
-      { target: 'zip', arch: ['universal'] },
-    ],
-  },
-  dmg: {
-    sign: false,
-    title: 'Pocketmon Pet ${version}',
+    // Apple 인증서 없이 ad-hoc 서명한다. hardened runtime은 ad-hoc 서명된 Electron 프레임워크를 막는다.
+    identity: '-',
+    hardenedRuntime: false,
+    notarize: false,
+    target: [{ target: 'zip', arch: ['universal'] }],
   },
 };
