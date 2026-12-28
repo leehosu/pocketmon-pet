@@ -57,10 +57,14 @@ Electron 기반 투명·항상-위(always-on-top) 창으로 동작하며, 상태
 ### Homebrew
 
 ```bash
-brew install --cask leehosu/tap/pocketmon-pet
+brew install leehosu/tap/pocketmon-pet
+pocketmon-pet
 ```
 
-업그레이드는 `brew upgrade --cask pocketmon-pet`, 삭제는 `brew uninstall --cask pocketmon-pet`으로 실행합니다.
+`pocketmon-pet`은 앱을 여는 명령입니다. 업그레이드는 `brew upgrade pocketmon-pet`, 삭제는 `brew uninstall pocketmon-pet`으로 실행합니다.
+
+Apple 개발자 인증서로 서명하지 않은 앱입니다. [Releases](https://github.com/leehosu/pocketmon-pet/releases)에서 ZIP을
+직접 받으면 macOS가 실행을 막으므로 Homebrew로 설치하세요.
 
 ### 소스 실행
 
@@ -234,16 +238,12 @@ npm run generate:pokegold-growth -- /path/to/pokegold # 한글 이름은 PokéAP
 
 ## macOS 릴리스
 
-CommitMate와 동일한 `leehosu/homebrew-tap`을 사용합니다. `v<package.json version>` 태그를 올리면
-`.github/workflows/release.yml`이 테스트 → Universal DMG/ZIP 빌드 → 서명·공증 → GitHub Release →
-`Casks/pocketmon-pet.rb` 갱신 순서로 실행됩니다.
+CommitMate와 동일하게 `leehosu/homebrew-tap`의 Formula로 배포합니다. `v<package.json version>` 태그를 올리면
+`.github/workflows/release.yml`이 테스트 → Universal ZIP 빌드 → GitHub Release →
+`Formula/pocketmon-pet.rb` 갱신 순서로 실행됩니다.
 
-릴리스 전에 저장소 Actions secrets에 아래 값을 등록해야 합니다.
-
-- `HOMEBREW_TAP_TOKEN`: `leehosu/homebrew-tap` Contents 쓰기 권한이 있는 토큰
-- `MACOS_CERTIFICATE`: Developer ID Application `.p12`의 Base64 값
-- `MACOS_CERTIFICATE_PASSWORD`
-- `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`
+tap까지 자동으로 갱신하려면 저장소 Actions secrets에 `HOMEBREW_TAP_TOKEN`(`leehosu/homebrew-tap` Contents 쓰기 권한)을
+등록합니다. 없으면 tap 갱신만 건너뛰므로, 릴리스에 첨부된 `pocketmon-pet.rb`를 tap의 `Formula/`에 직접 커밋합니다.
 
 ```bash
 npm run generate:mac-icon
@@ -252,9 +252,8 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-롤백은 잘못된 GitHub Release를 내리고 태그를 삭제한 뒤, `homebrew-tap`의 Cask를 직전 버전으로
-되돌리는 PR을 병합하는 방식입니다. 사용자 데이터 `~/.pocketmon/`은 일반 삭제 시 보존되고
-`brew uninstall --zap --cask pocketmon-pet`에서만 제거됩니다.
+롤백은 `homebrew-tap`의 Formula를 직전 버전으로 되돌린 뒤 잘못된 GitHub Release와 태그를 삭제하는 방식입니다.
+사용자 데이터 `~/.pocketmon/`은 삭제해도 남으므로, 완전히 지우려면 이 폴더를 직접 삭제합니다.
 
 ## 포켓몬 스프라이트 · 울음소리 출처
 

@@ -12,7 +12,7 @@
     "test": "vitest run",
     "build:mac": "electron-builder --config electron-builder.config.cjs --mac --universal --publish never",
     "generate:mac-icon": "node scripts/generate-macos-icon.mjs",
-    "generate:homebrew-cask": "node scripts/generate-homebrew-cask.mjs",
+    "generate:homebrew-formula": "node scripts/generate-homebrew-formula.mjs",
     "generate:pokegold-music": "node scripts/generate-pokegold-battle-music.mjs",
     "generate:pokegold-wild": "node scripts/generate-pokegold-story-wild.mjs",
     "generate:pokegold-growth": "node scripts/generate-pokegold-growth.mjs",
