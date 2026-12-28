@@ -3,8 +3,7 @@ import { join } from 'node:path';
 import { SAVE_FILE } from './paths.js';
 import { ROSTER, getSpeciesByKey, stageForLevel } from './roster.js';
 import { levelForXp, trimSeenIds } from './xp-engine.js';
-import { normalizeGymBadges } from './gym-challenge.js';
-import { normalizeStoryProgress } from './azalea-story.js';
+import { normalizeGymBadges, normalizeStoryProgress } from './league.js';
 import { normalizeCollection } from './collection.js';
 
 export function defaultState() {

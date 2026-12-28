@@ -1,118 +1,26 @@
-// AI-GENERATED: 앱의 24개 기술과 야생 반격을 처리하는 2세대 전투 상태 머신.
-import {
-  getGen2MoveById,
-  getGen2MoveBySlug,
-  getGen2Species,
-  isHighCriticalMove,
-} from './gen2-data.js';
-import {
-  applyStatStage,
-  calculateGen2Damage,
-  doesMoveHit,
-  isCriticalHit,
-  isPhysicalType,
-  typeEffectiveness,
-} from './gen2-damage.js';
-import { calculateGen2Stats } from './gen2-stats.js';
+// AI-GENERATED: 2세대 전투의 턴 진행. 기술별 효과는 gen2-move-effects, 상태 조작은 gen2-combat-state에 있다.
 import { throwPokeBall } from './gen2-capture.js';
 import { GOLD_GROWTH } from './data/gold-growth.generated.js';
+import { applyStatStage, doesMoveHit } from './gen2-damage.js';
+import {
+  checkFaint, clearStatus, clone, createCombatant, createSide, fail, forcedMoveKey, heal, hurt,
+  interruptMove, layOnSpikes, moveFrom, moveKey, note, opponentOf, randomByte, resetVolatile, selfConfusionDamage,
+  switchIn,
+} from './gen2-combat-state.js';
+import {
+  applyMove, copiedMove, copiesMove, isSupportedMove, isSupportedPlayerMove, rawDamage, reachesVanished, targetsSelf,
+} from './gen2-move-effects.js';
+import { selectEnemyMove } from './gen2-enemy-ai.js';
+
+export { STRUGGLE } from './gen2-combat-state.js';
 
 export const POTION_HEAL = 20;
 
-export const STRUGGLE = Object.freeze({
-  id: 165,
-  slug: 'struggle',
-  constant: 'STRUGGLE',
-  effect: 'EFFECT_RECOIL_HIT',
-  power: 50,
-  type: 'normal',
-  accuracyByte: 255,
-  effectChanceByte: 0,
-  typeless: true,
-});
-
-const STAGE_TEMPLATE = Object.freeze({
-  attack: 0,
-  defense: 0,
-  speed: 0,
-  specialAttack: 0,
-  specialDefense: 0,
-  accuracy: 0,
-  evasion: 0,
-});
-
-const SUPPORTED_WILD_DAMAGE_EFFECTS = new Set([
-  'EFFECT_NORMAL_HIT',
-  'EFFECT_PRIORITY_HIT',
-  'EFFECT_ALWAYS_HIT',
-  'EFFECT_PARALYZE_HIT',
-  'EFFECT_BURN_HIT',
-  'EFFECT_FREEZE_HIT',
-  'EFFECT_FLINCH_HIT',
-  'EFFECT_FLAME_WHEEL',
-  'EFFECT_THUNDER',
-  'EFFECT_STOMP',
-  'EFFECT_RECOIL_HIT',
-  'EFFECT_LEECH_HIT',
-  'EFFECT_ATTACK_DOWN_HIT',
-  'EFFECT_DEFENSE_DOWN_HIT',
-  'EFFECT_SPEED_DOWN_HIT',
-  'EFFECT_SP_DEF_DOWN_HIT',
-  'EFFECT_ACCURACY_DOWN_HIT',
-  'EFFECT_GUST',
-  'EFFECT_POISON_HIT',
-  'EFFECT_FURY_CUTTER',
+const PRIORITY = { EFFECT_PROTECT: 3, EFFECT_ENDURE: 3, EFFECT_PRIORITY_HIT: 2, EFFECT_FORCE_SWITCH: 0 };
+const CHARGE_EFFECTS = new Set([
+  'EFFECT_SOLARBEAM', 'EFFECT_SKULL_BASH', 'EFFECT_SKY_ATTACK', 'EFFECT_RAZOR_WIND', 'EFFECT_FLY',
 ]);
-
-const SUPPORTED_WILD_STATUS_EFFECTS = new Set([
-  'EFFECT_DEFENSE_DOWN',
-  'EFFECT_SPEED_DOWN',
-  'EFFECT_DEFENSE_UP',
-]);
-
-function randomByte(rng) {
-  const value = Number(rng());
-  return Math.max(0, Math.min(255, Math.floor((Number.isFinite(value) ? value : 0) * 256)));
-}
-
-function clone(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
-function moveFrom(value) {
-  if (value && typeof value === 'object') {
-    if (value.id === STRUGGLE.id) return { ...STRUGGLE };
-    const base = value.id ? getGen2MoveById(value.id) : getGen2MoveBySlug(value.slug);
-    return base ? { ...base, ...value } : null;
-  }
-  return typeof value === 'number' ? getGen2MoveById(value) : getGen2MoveBySlug(value);
-}
-
-function createCombatant(input) {
-  const species = getGen2Species(input.speciesId);
-  if (!species) throw new Error(`Unknown Generation II species: ${input.speciesId}`);
-  const level = Math.max(1, Math.min(100, Math.floor(Number(input.level) || 1)));
-  const stats = calculateGen2Stats(species, level, input.dvs, input.statExp);
-  const moves = (input.moves || []).map(moveFrom).filter(Boolean);
-  return {
-    speciesId: species.id,
-    name: input.name || species.constant,
-    level,
-    types: species.types.slice(),
-    stats,
-    maxHp: stats.hp,
-    hp: stats.hp,
-    moves: moves.length ? moves : [{ ...STRUGGLE }],
-    status: null,
-    confusionTurns: 0,
-    flinched: false,
-    chargingMove: null,
-    lightScreenTurns: 0,
-    furyCutterCount: 0,
-    stages: { ...STAGE_TEMPLATE },
-    participated: false,
-  };
-}
+const SANDSTORM_IMMUNE = ['rock', 'ground', 'steel'];
 
 // party는 교체해 나올 수 있는 아군이다. state.player가 싸우는 포켓몬이고 party[active]와 같다.
 export function createGen2Battle({ player, enemy, party = [] }) {
@@ -125,19 +33,31 @@ export function createGen2Battle({ player, enemy, party = [] }) {
     player: lead,
     party: [lead, ...party.map(createCombatant)],
     enemy: createCombatant(enemy),
+    weather: null, // { kind: 'sun' | 'rain' | 'sandstorm', turns }
+    sides: { player: createSide(), enemy: createSide() },
   };
 }
 
 export function isSupportedWildMove(moveOrId) {
-  const move = moveFrom(moveOrId);
-  return Boolean(move && (
-    (move.power > 0 && SUPPORTED_WILD_DAMAGE_EFFECTS.has(move.effect))
-    || (move.power === 0 && SUPPORTED_WILD_STATUS_EFFECTS.has(move.effect))
-  ));
+  return isSupportedMove(moveFrom(moveOrId));
+}
+
+export function isSupportedCompanionMove(moveOrId) {
+  return isSupportedPlayerMove(moveFrom(moveOrId));
+}
+
+// 이어 가야 하는 기술이 있거나 반동으로 쉬는 턴에는 교체·도구를 쓸 수 없다.
+export function isCommitted(combatant) {
+  return Boolean(combatant.recharging || combatant.chargingMove || combatant.lockedMove);
+}
+
+export function isTrapped(combatant) {
+  return combatant.trapped || combatant.bindTurns > 0;
 }
 
 function movePriority(move) {
-  return move.effect === 'EFFECT_PRIORITY_HIT' ? 1 : 0;
+  if (move.constant === 'VITAL_THROW') return 0;
+  return PRIORITY[move.effect] ?? 1;
 }
 
 function effectiveSpeed(combatant) {
@@ -158,359 +78,222 @@ function orderActions(state, playerMove, enemyMove, rng) {
 
 function pushMoveEvent(events, actor, move) {
   events.push({
-    kind: 'move',
-    actor,
-    moveId: move.id,
-    moveSlug: move.slug || null,
-    move: move.constant,
+    kind: 'move', actor, moveId: move.id, moveSlug: move.slug || null, move: move.constant,
   });
 }
 
-function checkFaint(state, key, events) {
-  const combatant = state[key];
-  if (combatant.hp > 0) return false;
-  combatant.hp = 0;
-  if (!events.some((event) => event.kind === 'faint' && event.target === key)) {
-    events.push({ kind: 'faint', target: key });
-  }
-  if (key === 'player' && state.party.some((member, index) => index !== state.active && member.hp > 0)) {
-    state.mustSwitch = true;
-    return true;
-  }
-  state.mustSwitch = false;
-  state.winner = key === 'enemy' ? 'player' : 'enemy';
-  return true;
-}
-
-function selfConfusionDamage(combatant, rng) {
-  const attack = applyStatStage(combatant.stats.attack, combatant.stages.attack);
-  const defense = applyStatStage(combatant.stats.defense, combatant.stages.defense);
-  return calculateGen2Damage({
-    level: combatant.level,
-    power: 40,
-    attack,
-    defense,
-    moveType: 'typeless',
-    attackerTypes: [],
-    defenderTypes: [],
-    randomByte: Math.max(217, randomByte(rng)),
-    critical: false,
-  }).damage;
-}
-
+// 원작 CheckTurn 순서: 반동 → 잠듦 → 얼음 → 풀죽음 → 혼란 → 헤롱헤롱 → 마비
 function canAct(state, actorKey, move, rng, events) {
   const actor = state[actorKey];
-  if (actor.flinched) {
-    events.push({ kind: 'unable', actor: actorKey, reason: 'flinch' });
+  const unable = (reason) => {
+    events.push({ kind: 'unable', actor: actorKey, reason });
+    interruptMove(actor);
     return false;
+  };
+  if (actor.recharging) {
+    actor.recharging = false;
+    return unable('recharge');
+  }
+  if (actor.status === 'sleep') {
+    actor.sleepTurns -= 1;
+    if (actor.sleepTurns > 0) return unable('sleep');
+    clearStatus(state, actorKey, events);
   }
   if (actor.status === 'freeze') {
-    if (move.effect === 'EFFECT_FLAME_WHEEL') {
-      actor.status = null;
-      events.push({ kind: 'status-cleared', target: actorKey, status: 'freeze' });
-    } else {
-      events.push({ kind: 'unable', actor: actorKey, reason: 'freeze' });
-      return false;
-    }
+    if (!['EFFECT_FLAME_WHEEL', 'EFFECT_SACRED_FIRE'].includes(move.effect)) return unable('freeze');
+    clearStatus(state, actorKey, events);
   }
-  if (actor.status === 'paralysis' && randomByte(rng) < 63) {
-    events.push({ kind: 'unable', actor: actorKey, reason: 'paralysis' });
-    return false;
-  }
+  if (actor.flinched) return unable('flinch');
   if (actor.confusionTurns > 0) {
     actor.confusionTurns -= 1;
     if (actor.confusionTurns === 0) {
       events.push({ kind: 'status-cleared', target: actorKey, status: 'confusion' });
     } else if (randomByte(rng) < 128) {
-      const amount = Math.min(actor.hp, selfConfusionDamage(actor, rng));
-      actor.hp -= amount;
-      events.push({ kind: 'damage', target: actorKey, amount, hp: actor.hp, cause: 'confusion', effectiveness: 1, critical: false });
+      hurt(state, actorKey, selfConfusionDamage(actor, rng), 'confusion', events);
+      interruptMove(actor);
       checkFaint(state, actorKey, events);
       return false;
     }
   }
+  if (actor.attracted && randomByte(rng) < 128) return unable('attract');
+  if (actor.status === 'paralysis' && randomByte(rng) < 63) return unable('paralysis');
   return true;
 }
 
-function changeStage(target, key, amount, events, targetKey) {
-  const before = target.stages[key];
-  target.stages[key] = Math.max(-6, Math.min(6, before + amount));
-  const actual = target.stages[key] - before;
-  events.push({ kind: 'stat', target: targetKey, stat: key, change: actual });
-  return actual !== 0;
-}
-
-function statusImmune(target, status) {
-  if (status === 'poison') return target.types.includes('poison') || target.types.includes('steel');
-  if (status === 'burn') return target.types.includes('fire');
-  if (status === 'freeze') return target.types.includes('ice');
-  return false;
-}
-
-function applyMajorStatus(target, targetKey, status, events) {
-  if (target.status || statusImmune(target, status)) {
-    events.push({ kind: 'failed', target: targetKey, reason: 'status' });
-    return false;
-  }
-  target.status = status;
-  events.push({ kind: 'status', target: targetKey, status });
-  return true;
-}
-
-function applyConfusion(target, targetKey, rng, events) {
-  if (target.confusionTurns > 0) {
-    events.push({ kind: 'failed', target: targetKey, reason: 'confusion' });
-    return false;
-  }
-  target.confusionTurns = (randomByte(rng) & 3) + 2;
-  events.push({ kind: 'status', target: targetKey, status: 'confusion', turns: target.confusionTurns });
-  return true;
-}
-
-function offensiveAndDefensiveStats(actor, target, move, critical) {
-  const physical = isPhysicalType(move.type);
-  const attackKey = physical ? 'attack' : 'specialAttack';
-  const defenseKey = physical ? 'defense' : 'specialDefense';
-  const attackStage = actor.stages[attackKey];
-  const defenseStage = target.stages[defenseKey];
-  const ignoreStages = critical && attackStage <= defenseStage;
-  let attack = ignoreStages ? actor.stats[attackKey] : applyStatStage(actor.stats[attackKey], attackStage);
-  let defense = ignoreStages ? target.stats[defenseKey] : applyStatStage(target.stats[defenseKey], defenseStage);
-  if (physical && actor.status === 'burn') attack = Math.max(1, Math.floor(attack / 2));
-  if (!physical && target.lightScreenTurns > 0) defense *= 2;
-  return { attack, defense };
-}
-
-function damageMove(state, actorKey, targetKey, move, rng, events) {
+// 두 턴 기술의 첫 턴이면 모으기만 하고 true를 돌려준다.
+function startsCharging(state, actorKey, move, events) {
   const actor = state[actorKey];
-  const target = state[targetKey];
-  const criticalLevel = isHighCriticalMove(move) ? 2 : 0;
-  const critical = isCriticalHit(criticalLevel, randomByte(rng));
-  const values = offensiveAndDefensiveStats(actor, target, move, critical);
-  const result = calculateGen2Damage({
-    level: actor.level,
-    power: move.power,
-    attack: values.attack,
-    defense: values.defense,
-    moveType: move.typeless ? 'typeless' : move.type,
-    attackerTypes: move.typeless ? [] : actor.types,
-    defenderTypes: move.typeless ? [] : target.types,
-    randomByte: Math.max(217, randomByte(rng)),
-    critical,
+  if (!CHARGE_EFFECTS.has(move.effect)) return false;
+  if (actor.chargingMove === moveKey(move)) {
+    actor.chargingMove = null;
+    actor.vanished = null;
+    return false;
+  }
+  if (move.effect === 'EFFECT_SOLARBEAM' && state.weather?.kind === 'sun') return false;
+  actor.chargingMove = moveKey(move);
+  if (move.effect === 'EFFECT_FLY') actor.vanished = move.constant === 'DIG' ? 'ground' : 'air';
+  events.push({ kind: 'charge', actor: actorKey, moveSlug: move.slug || null, moveId: move.id });
+  if (move.effect === 'EFFECT_SKULL_BASH') {
+    actor.stages.defense = Math.min(6, actor.stages.defense + 1);
+    events.push({ kind: 'stat', target: actorKey, stat: 'defense', change: 1, amount: 1 });
+  }
+  return true;
+}
+
+function accuracyByte(state, actor, target, move) {
+  if (move.effect === 'EFFECT_THUNDER' && state.weather?.kind === 'sun') return 127;
+  if (move.effect === 'EFFECT_OHKO') return actor.level < target.level ? 0 : Math.min(255, move.accuracyByte + (actor.level - target.level) * 2);
+  return move.accuracyByte;
+}
+
+function hits(state, actor, target, move, rng) {
+  if (targetsSelf(move)) return true;
+  const lockedOn = target.lockedOn;
+  target.lockedOn = false;
+  if (target.vanished && !reachesVanished(move, target.vanished)) return false;
+  return doesMoveHit({
+    accuracyByte: accuracyByte(state, actor, target, move),
+    randomByte: randomByte(rng),
+    accuracyStage: actor.stages.accuracy,
+    evasionStage: target.identified ? Math.min(0, target.stages.evasion) : target.stages.evasion,
+    alwaysHits: lockedOn || move.effect === 'EFFECT_ALWAYS_HIT'
+      || (move.effect === 'EFFECT_THUNDER' && state.weather?.kind === 'rain'),
   });
-  if (result.damage <= 0) {
-    events.push({ kind: 'no-effect', actor: actorKey, target: targetKey, effectiveness: result.effectiveness });
-    return { ...result, amount: 0 };
-  }
-  const amount = Math.min(target.hp, result.damage);
-  target.hp -= amount;
-  events.push({ kind: 'damage', target: targetKey, amount, hp: target.hp, ...result });
-  if (move.type === 'fire' && target.status === 'freeze') {
-    target.status = null;
-    events.push({ kind: 'status-cleared', target: targetKey, status: 'freeze' });
-  }
-  return { ...result, amount };
 }
 
-function effectRoll(move, rng) {
-  return move.effectChanceByte > 0 && randomByte(rng) < move.effectChanceByte;
-}
-
-function applyDamageSecondary(state, actorKey, targetKey, move, damage, targetMoved, rng, events) {
-  if (damage.amount <= 0 || state[targetKey].hp <= 0) return;
-  const target = state[targetKey];
-  const chance = effectRoll(move, rng);
-  if (chance && ['EFFECT_PARALYZE_HIT', 'EFFECT_THUNDER'].includes(move.effect)) {
-    applyMajorStatus(target, targetKey, 'paralysis', events);
-  } else if (chance && ['EFFECT_BURN_HIT', 'EFFECT_FLAME_WHEEL'].includes(move.effect)) {
-    applyMajorStatus(target, targetKey, 'burn', events);
-  } else if (chance && move.effect === 'EFFECT_FREEZE_HIT') {
-    applyMajorStatus(target, targetKey, 'freeze', events);
-  } else if (chance && move.effect === 'EFFECT_POISON_HIT') {
-    applyMajorStatus(target, targetKey, 'poison', events);
-  } else if (chance && ['EFFECT_FLINCH_HIT', 'EFFECT_STOMP'].includes(move.effect) && !targetMoved) {
-    target.flinched = true;
-    events.push({ kind: 'volatile', target: targetKey, status: 'flinch' });
-  } else if (chance && move.effect === 'EFFECT_ATTACK_DOWN_HIT') {
-    changeStage(target, 'attack', -1, events, targetKey);
-  } else if (chance && move.effect === 'EFFECT_DEFENSE_DOWN_HIT') {
-    changeStage(target, 'defense', -1, events, targetKey);
-  } else if (chance && move.effect === 'EFFECT_SPEED_DOWN_HIT') {
-    changeStage(target, 'speed', -1, events, targetKey);
-  } else if (chance && move.effect === 'EFFECT_SP_DEF_DOWN_HIT') {
-    changeStage(target, 'specialDefense', -1, events, targetKey);
-  } else if (chance && move.effect === 'EFFECT_ACCURACY_DOWN_HIT') {
-    changeStage(target, 'accuracy', -1, events, targetKey);
+function missed(state, action, move, events) {
+  const actor = state[action.actor];
+  actor.furyCutterCount = 0;
+  actor.rolloutCount = 0;
+  if (move.effect === 'EFFECT_ROLLOUT') actor.lockedMove = null;
+  events.push({ kind: 'miss', actor: action.actor, target: action.target });
+  if (move.effect === 'EFFECT_JUMP_KICK') {
+    const { damage } = rawDamage(state, {
+      actor, target: state[action.target], targetKey: action.target, move, power: move.power,
+    }, { roll: 236, critical: false });
+    if (damage > 0) hurt(state, action.actor, damage / 8, 'crash', events);
   }
-
-  if (move.effect === 'EFFECT_RECOIL_HIT') {
-    const recoil = Math.max(1, Math.floor(damage.amount / 4));
-    const actor = state[actorKey];
-    const amount = Math.min(actor.hp, recoil);
-    actor.hp -= amount;
-    events.push({ kind: 'damage', target: actorKey, amount, hp: actor.hp, cause: 'recoil', effectiveness: 1, critical: false });
-  } else if (move.effect === 'EFFECT_LEECH_HIT') {
-    const actor = state[actorKey];
-    const amount = Math.min(actor.maxHp - actor.hp, Math.max(1, Math.floor(damage.amount / 2)));
-    actor.hp += amount;
-    events.push({ kind: 'heal', target: actorKey, amount, hp: actor.hp, cause: 'drain' });
-  }
-}
-
-function targetMoveHasEffect(move, target) {
-  if (['EFFECT_SYNTHESIS', 'EFFECT_LIGHT_SCREEN', 'EFFECT_DEFENSE_UP'].includes(move.effect)) return true;
-  return typeEffectiveness(move.type, target.types) !== 0;
-}
-
-function statusMove(state, actorKey, targetKey, move, rng, events) {
-  const actor = state[actorKey];
-  const target = state[targetKey];
-  if (!targetMoveHasEffect(move, target)) {
-    events.push({ kind: 'no-effect', actor: actorKey, target: targetKey, effectiveness: 0 });
-    return;
-  }
-  switch (move.effect) {
-    case 'EFFECT_POISON':
-      applyMajorStatus(target, targetKey, 'poison', events);
-      break;
-    case 'EFFECT_SYNTHESIS': { // 날씨 없음: 최대 HP의 1/2
-      const amount = Math.min(actor.maxHp - actor.hp, Math.max(1, Math.floor(actor.maxHp / 2)));
-      actor.hp += amount;
-      events.push({ kind: 'heal', target: actorKey, amount, hp: actor.hp, cause: 'synthesis' });
-      break;
-    }
-    case 'EFFECT_LIGHT_SCREEN':
-      if (actor.lightScreenTurns > 0) events.push({ kind: 'failed', target: actorKey, reason: 'screen' });
-      else {
-        actor.lightScreenTurns = 5;
-        events.push({ kind: 'screen', target: actorKey, screen: 'light', turns: 5 });
-      }
-      break;
-    case 'EFFECT_ACCURACY_DOWN':
-      changeStage(target, 'accuracy', -1, events, targetKey);
-      break;
-    case 'EFFECT_SPEED_DOWN_2':
-      changeStage(target, 'speed', -2, events, targetKey);
-      break;
-    case 'EFFECT_SPEED_DOWN':
-      changeStage(target, 'speed', -1, events, targetKey);
-      break;
-    case 'EFFECT_DEFENSE_DOWN':
-      changeStage(target, 'defense', -1, events, targetKey);
-      break;
-    case 'EFFECT_DEFENSE_UP':
-      changeStage(actor, 'defense', 1, events, actorKey);
-      break;
-    case 'EFFECT_CONFUSE':
-      applyConfusion(target, targetKey, rng, events);
-      break;
-    case 'EFFECT_PARALYZE':
-      applyMajorStatus(target, targetKey, 'paralysis', events);
-      break;
-    default:
-      events.push({ kind: 'failed', target: targetKey, reason: 'unsupported' });
-  }
+  if (move.effect === 'EFFECT_SELFDESTRUCT') actor.hp = 0;
+  checkFaint(state, action.actor, events);
 }
 
 function executeAction(state, action, moved, rng, events) {
   const actor = state[action.actor];
   const target = state[action.target];
-  const move = action.move;
-  if (!canAct(state, action.actor, move, rng, events) || state.winner) return;
+  let { move } = action;
+  actor.destinyBond = false;
+  if (!canAct(state, action.actor, move, rng, events)) return;
   if (move.effect !== 'EFFECT_FURY_CUTTER') actor.furyCutterCount = 0;
+  if (!['EFFECT_PROTECT', 'EFFECT_ENDURE'].includes(move.effect)) actor.protectCount = 0;
+  if (move.effect !== 'EFFECT_RAGE') Object.assign(actor, { raging: false, rageCount: 0 });
   pushMoveEvent(events, action.actor, move);
+  const continues = actor.chargingMove || actor.lockedMove;
+  if (!continues) move.used = (move.used || 0) + 1;
 
-  if (move.effect === 'EFFECT_SOLARBEAM' && actor.chargingMove !== (move.slug || move.id)) {
-    actor.chargingMove = move.slug || move.id;
-    events.push({ kind: 'charge', actor: action.actor, moveSlug: move.slug || null, moveId: move.id });
-    return;
-  }
-  if (move.effect === 'EFFECT_SOLARBEAM') actor.chargingMove = null;
-
-  const hit = doesMoveHit({
-    accuracyByte: move.accuracyByte,
-    randomByte: randomByte(rng),
-    accuracyStage: actor.stages.accuracy,
-    evasionStage: target.stages.evasion,
-    alwaysHits: move.effect === 'EFFECT_ALWAYS_HIT',
-  });
-  if (!hit) {
-    actor.furyCutterCount = 0;
-    events.push({ kind: 'miss', actor: action.actor, target: action.target });
-    return;
-  }
-
-  if (move.power > 0) {
-    const effectiveMove = move.effect === 'EFFECT_FURY_CUTTER'
-      ? { ...move, power: Math.min(160, move.power * (2 ** actor.furyCutterCount)) }
-      : move;
-    const damage = damageMove(state, action.actor, action.target, effectiveMove, rng, events);
-    if (move.effect === 'EFFECT_FURY_CUTTER' && damage.amount > 0) {
-      actor.furyCutterCount = Math.min(4, actor.furyCutterCount + 1);
+  if (copiesMove(move)) {
+    const called = copiedMove(move, target, rng);
+    actor.lastMove = { key: moveKey(move), id: move.id };
+    if (!called) {
+      fail(events, action.actor, 'copy');
+      return;
     }
-    applyDamageSecondary(state, action.actor, action.target, move, damage, moved.has(action.target), rng, events);
-    checkFaint(state, action.target, events);
-    if (!state.winner) checkFaint(state, action.actor, events);
+    move = called;
+    pushMoveEvent(events, action.actor, move);
   } else {
-    statusMove(state, action.actor, action.target, move, rng, events);
+    actor.lastMove = { key: moveKey(move), id: move.id };
+  }
+  if (startsCharging(state, action.actor, move, events)) return;
+  if (target.protecting && !targetsSelf(move)) {
+    note(events, 'protected', action.target);
+    interruptMove(actor);
+    return;
+  }
+  if (!hits(state, actor, target, move, rng)) {
+    missed(state, action, move, events);
+    return;
+  }
+  applyMove({
+    state,
+    actor,
+    target,
+    actorKey: action.actor,
+    targetKey: action.target,
+    move,
+    targetMoved: moved.has(action.target),
+    rng,
+    events,
+  });
+}
+
+function applyResidual(state, key, rng, events) {
+  const combatant = state[key];
+  const { maxHp } = combatant;
+  const drains = [
+    [combatant.status === 'burn', maxHp / 8, 'burn'],
+    [combatant.status === 'poison' && !combatant.toxicCount, maxHp / 8, 'poison'],
+    [combatant.status === 'poison' && combatant.toxicCount > 0, (maxHp * combatant.toxicCount) / 16, 'toxic'],
+    [combatant.seeded, maxHp / 8, 'leech-seed'],
+    [combatant.cursed, maxHp / 4, 'curse'],
+    [combatant.bindTurns > 0, maxHp / 16, 'bind'],
+    [state.weather?.kind === 'sandstorm' && !combatant.vanished
+      && !combatant.types.some((type) => SANDSTORM_IMMUNE.includes(type)), maxHp / 8, 'sandstorm'],
+  ];
+  for (const [active, amount, cause] of drains) {
+    if (!active || combatant.hp <= 0) continue;
+    const drained = hurt(state, key, amount, cause, events);
+    const other = state[opponentOf(key)];
+    if (cause === 'leech-seed' && other.hp > 0 && other.hp < other.maxHp) {
+      heal(state, opponentOf(key), drained, 'leech-seed', events);
+    }
+  }
+  if (combatant.toxicCount > 0) combatant.toxicCount = Math.min(15, combatant.toxicCount + 1);
+
+  const { futureSight } = state.sides[key];
+  if (futureSight) {
+    futureSight.turns -= 1;
+    if (futureSight.turns === 0) {
+      state.sides[key].futureSight = null;
+      if (combatant.hp > 0) {
+        note(events, 'future-sight-hit', key);
+        hurt(state, key, futureSight.damage, 'future-sight', events);
+      }
+    }
+  }
+  if (combatant.status === 'freeze' && combatant.hp > 0 && randomByte(rng) < 25) clearStatus(state, key, events);
+  if (combatant.hp <= 0) checkFaint(state, key, events);
+}
+
+function countDown(state, key, events) {
+  const combatant = state[key];
+  Object.assign(combatant, { flinched: false, protecting: false, enduring: false });
+  if (combatant.bindTurns > 0) combatant.bindTurns -= 1;
+  if (combatant.encoreTurns > 0) {
+    combatant.encoreTurns -= 1;
+    if (combatant.encoreTurns === 0) note(events, 'encore-end', key);
+  }
+  for (const screen of ['reflect', 'lightScreen', 'safeguard']) {
+    if (state.sides[key][screen] === 0) continue;
+    state.sides[key][screen] -= 1;
+    if (state.sides[key][screen] === 0) events.push({ kind: 'screen-cleared', target: key, screen });
   }
 }
 
-function applyResidual(state, key, events) {
-  const target = state[key];
-  if (target.hp <= 0 || !['poison', 'burn'].includes(target.status)) return;
-  const amount = Math.min(target.hp, Math.max(1, Math.floor(target.maxHp / 8)));
-  target.hp -= amount;
-  events.push({ kind: 'damage', target: key, amount, hp: target.hp, cause: target.status, effectiveness: 1, critical: false });
-  checkFaint(state, key, events);
-}
-
-function tickEndOfTurn(state, events) {
-  applyResidual(state, 'player', events);
-  if (!state.winner) applyResidual(state, 'enemy', events);
-  for (const key of ['player', 'enemy']) {
-    const combatant = state[key];
-    combatant.flinched = false;
-    if (combatant.lightScreenTurns > 0) {
-      combatant.lightScreenTurns -= 1;
-      if (combatant.lightScreenTurns === 0) events.push({ kind: 'screen-cleared', target: key, screen: 'light' });
-    }
+function tickEndOfTurn(state, rng, events) {
+  for (const key of ['player', 'enemy']) if (!state.winner) applyResidual(state, key, rng, events);
+  for (const key of ['player', 'enemy']) countDown(state, key, events);
+  if (!state.weather) return;
+  state.weather.turns -= 1;
+  if (state.weather.turns === 0) {
+    note(events, `weather-${state.weather.kind}-end`, 'player');
+    state.weather = null;
   }
 }
 
 function selectedPlayerMove(state, selected) {
-  const charging = state.player.chargingMove;
-  if (charging != null) {
-    return state.player.moves.find((move) => (move.slug || move.id) === charging) || null;
-  }
-  return state.player.moves.find((move) => move.slug === selected || move.id === Number(selected)) || null;
-}
-
-function selectEnemyMove(state, rng) {
-  const usable = state.enemy.moves.filter((move) => isSupportedWildMove(move));
-  const pool = usable.length ? usable : [{ ...STRUGGLE }];
-  return pool[Math.min(pool.length - 1, Math.floor((Number(rng()) || 0) * pool.length))];
-}
-
-// 휘발성 상태는 교체하면 사라지고 HP·주요 상태이상은 남는다(원작과 동일).
-function resetVolatile(combatant) {
-  combatant.confusionTurns = 0;
-  combatant.flinched = false;
-  combatant.chargingMove = null;
-  combatant.furyCutterCount = 0;
-  combatant.stages = { ...STAGE_TEMPLATE };
-}
-
-function switchIn(state, index, events) {
-  const outgoing = state.player;
-  const incoming = state.party[index];
-  incoming.lightScreenTurns = outgoing.lightScreenTurns; // 빛의장막은 포켓몬이 아니라 진영에 걸린다
-  outgoing.lightScreenTurns = 0;
-  resetVolatile(outgoing);
-  incoming.participated = true;
-  state.active = index;
-  state.player = incoming;
-  events.push({ kind: 'switch', index, name: incoming.name });
+  const { player } = state;
+  const forced = forcedMoveKey(player);
+  return (forced && player.moves.find((move) => moveKey(move) === forced))
+    || player.moves.find((move) => move.slug === selected || move.id === Number(selected)) || null;
 }
 
 function usePotion(state, index, events) {
@@ -560,14 +343,15 @@ export function resolveGen2Action(inputState, action, rng = Math.random) {
       else if (action.type === 'potion') usePotion(state, action.index, events);
       else throwBall(state, rng, events);
       moved.add('player');
-      actions = state.winner ? [] : [{ actor: 'enemy', target: 'player', move: selectEnemyMove(state, rng) }];
+      actions = state.winner || state.mustSwitch
+        ? [] : [{ actor: 'enemy', target: 'player', move: selectEnemyMove(state, rng) }];
     }
     for (const next of actions) {
       if (state.winner || state.mustSwitch) break;
       executeAction(state, next, moved, rng, events);
       moved.add(next.actor);
     }
-    if (!state.winner) tickEndOfTurn(state, events);
+    if (!state.winner) tickEndOfTurn(state, rng, events);
   }
 
   state.party[state.active] = state.player;
@@ -587,11 +371,14 @@ export function advanceGen2Opponent(inputState, enemy) {
   if (state.party.every(({ hp }) => hp <= 0)) state.player.hp = 1;
   for (const member of state.party) {
     resetVolatile(member);
-    member.lightScreenTurns = 0;
     if (member.hp <= 0) continue;
-    member.hp = member.maxHp;
-    member.status = null;
+    Object.assign(member, { hp: member.maxHp, status: null, sleepTurns: 0 });
   }
+  state.sides.player.spikes = false; // 회복 규칙과 어긋나지 않게 교체 피해도 함께 걷는다
   if (state.player.hp <= 0) switchIn(state, state.party.findIndex(({ hp }) => hp > 0), []);
-  return { ...state, turn: state.turn + 1, winner: null, mustSwitch: false, enemy: createCombatant(enemy) };
+  state.sides.player.futureSight = null;
+  state.sides.enemy.futureSight = null;
+  Object.assign(state, { turn: state.turn + 1, winner: null, mustSwitch: false, enemy: createCombatant(enemy) });
+  layOnSpikes(state, 'enemy', []);
+  return state;
 }

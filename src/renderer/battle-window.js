@@ -4,7 +4,7 @@
 import { loadSpriteCutout } from './sprite-alpha.js';
 import { createBattleMusic } from './battle-audio.js';
 import { battleResultView } from './battle-result.js';
-import { battleEventSchedule, battleTimelineDuration } from '../core/battle-timeline.js';
+import { TRAINER_WIN_LINE_MS, battleEventSchedule, battleTimelineDuration } from '../core/battle-timeline.js';
 import { battleActionError } from '../core/battle-actions.js';
 import { ITEMS } from '../core/collection.js';
 import {
@@ -261,12 +261,14 @@ function playEvents(events) {
   for (const timer of eventTimers) clearTimeout(timer);
   eventTimers = [];
   showTextBox(); // 연출 중에는 원작처럼 텍스트 박스를 보여준다
+  let active = latest.previousBattle.active; // 한 턴 안에서도 상대 기술로 포켓몬이 바뀔 수 있다
   battleEventSchedule(events).forEach(({ event, at }) => {
     eventTimers.push(setTimeout(() => {
+      if (event.kind === 'switch') active = event.index;
       const text = battleEventText(event, {
-        playerName: latest.battle.player.name,
+        playerName: latest.battle.party[active].name,
         enemyName: latest.battle.enemy.name,
-        playerMoves: latest.party[latest.battle.active].moves,
+        playerMoves: latest.party[active].moves,
       });
       if (text) message.textContent = text;
       if (event.kind === 'switch') {
@@ -276,7 +278,8 @@ function playEvents(events) {
       playBallEvent(event);
       if (!['player', 'enemy'].includes(event.target)) return;
       if (['damage', 'heal'].includes(event.kind)) {
-        renderCombatantHp(event.target, event.hp, latest.battle[event.target].maxHp);
+        const combatant = event.target === 'player' ? latest.battle.party[active] : latest.battle.enemy;
+        renderCombatantHp(event.target, event.hp, combatant.maxHp);
         damageFloat(event);
       }
       if (event.kind === 'damage') playImpact(event.target);
@@ -291,6 +294,9 @@ function playEvents(events) {
     eventTimers.push(setTimeout(() => {
       if (latest.trainerHasNext) {
         message.textContent = `${withParticle(latest.trainerName || '관장', ['은', '는'])} 다음 포켓몬을 준비한다!`;
+      } else if (latest.trainerWinLine && latest.battle.winner === 'player') {
+        message.textContent = `${latest.trainerName}: ${latest.trainerWinLine}`;
+        eventTimers.push(setTimeout(() => showResult(latest), TRAINER_WIN_LINE_MS));
       } else {
         showResult(latest);
       }

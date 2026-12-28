@@ -7,7 +7,7 @@ import { spriteKey } from '../core/sprite-files.js';
 import { gen2SkillsForStage } from '../core/gsc-moves.js';
 import { loadSpriteCutout } from './sprite-alpha.js';
 import { ITEMS } from '../core/collection.js';
-import { BUGSY_CHALLENGE, FALKNER_CHALLENGE } from '../core/gym-challenge.js';
+import { GYMS, currentChallenge, isChampion } from '../core/league.js';
 
 // ============================================================
 // 순수 함수 (테스트 대상 — test/anim.test.js)
@@ -222,8 +222,9 @@ if (typeof window !== 'undefined') {
     if (changes) {
       if (changes.hatched) triggerReact('부화!');
       else if (changes.evolved) triggerReact('진화!');
-      else if (changes.leveledUp) triggerReact('Lv↑');
+      else if (changes.becameChampion) triggerReact('챔피언!');
       else if (changes.badgeEarned) triggerReact(`${changes.badgeEarned}!`);
+      else if (changes.leveledUp) triggerReact('Lv↑');
       else if (Object.keys(changes.items || {}).length) {
         triggerReact(Object.entries(changes.items).map(([item, amount]) => `${ITEMS[item].name}+${amount}`).join(' '));
       }
@@ -244,20 +245,27 @@ if (typeof window !== 'undefined') {
     updateAlert();
   }
 
-  const BADGE_MARKS = { zephyr: 'W', hive: 'I' };
-
-  function ownedBadges(state) {
-    return [FALKNER_CHALLENGE, BUGSY_CHALLENGE].filter(({ badgeKey }) => (state.gymBadges || []).includes(badgeKey));
-  }
-
+  // 펫 창은 96px라 배지는 색 조각으로만 보여준다. 이름은 마우스를 올리면 나온다.
   function renderBadges(state) {
-    badgesEl.replaceChildren(...ownedBadges(state).map(({ badgeKey, badgeName }) => {
+    if (isChampion(state)) {
+      const crown = document.createElement('span');
+      crown.className = 'crown';
+      crown.title = '성도지방 챔피언';
+      crown.textContent = '♛';
+      badgesEl.replaceChildren(crown);
+      return;
+    }
+    badgesEl.replaceChildren(...GYMS.filter(({ badgeKey }) => state.gymBadges.includes(badgeKey)).map(({ badgeKey, badgeName }) => {
       const badge = document.createElement('span');
-      badge.className = `badge ${badgeKey}-badge`;
+      badge.className = `badge ${badgeKey}`;
       badge.title = badgeName;
-      badge.textContent = BADGE_MARKS[badgeKey];
       return badge;
     }));
+  }
+
+  function storyText(state) {
+    const next = currentChallenge(state);
+    return next ? `${next.name} (Lv.${next.requiredLevel})` : '챔피언!';
   }
 
   function renderHud(state) {
@@ -326,10 +334,11 @@ if (typeof window !== 'undefined') {
       `<div class="d-row"><span>총 경험치</span><b>${d.totalXp} XP</b></div>`,
       `<div class="d-row"><span>진화</span><b>${d.evolveText}</b></div>`,
       `<div class="d-row"><span>오늘 획득</span><b>${d.dailyXp}/${d.dailyCap} XP</b></div>`,
-      `<div class="d-row"><span>배지</span><b>${ownedBadges(state).map(({ badgeName }) => badgeName).join(' · ') || '—'}</b></div>`,
+      `<div class="d-row"><span>배지</span><b>${state.gymBadges.length}/${GYMS.length}</b></div>`,
+      `<div class="d-row"><span>다음 상대</span><b>${storyText(state)}</b></div>`,
       `<div class="d-skills-label">기술 (클릭 → 화면 이펙트)</div>`,
       `<div class="d-skills">${skillBtns}</div>`,
-      '<button class="skill-btn d-open" data-open="collection">포켓몬·도감·가방 열기</button>',
+      '<button class="skill-btn d-open" data-open="collection">스토리·포켓몬·도감 열기</button>',
     ].join('');
     detailEl.style.opacity = '1';
   }

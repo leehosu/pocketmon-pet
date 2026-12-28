@@ -1,4 +1,4 @@
-// AI-GENERATED: 파티·박스, 도감, 가방 창. 메인이 보낸 상태를 그리고 정리 요청만 돌려보낸다.
+// AI-GENERATED: 스토리, 파티·박스, 도감, 가방 창. 메인이 보낸 상태를 그리고 정리 요청만 돌려보낸다.
 import { XP_RULES } from '../core/xp-engine.js';
 import { typeLabel } from './battle-view.js';
 import { loadSpriteCutout } from './sprite-alpha.js';
@@ -13,6 +13,7 @@ const $ = (id) => document.getElementById(id);
 const tabs = [...document.querySelectorAll('[data-tab]')];
 let confirmingRelease = null;
 let latest = null;
+let shownStep = null; // 마지막으로 화면 가운데에 맞춘 스토리 상대
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -120,10 +121,50 @@ function itemRow({ item, name, xpPerItem, count }, dailyXp) {
   return row;
 }
 
+// 같은 로켓단원이 넷이라 몇 번째인지 함께 보여준다.
+function stepTitle(step, steps) {
+  const group = steps.filter(({ name }) => name === step.name);
+  return group.length > 1 ? `${step.name} ${group.indexOf(step) + 1}/${group.length}` : step.name;
+}
+
+function storyRow(step, story) {
+  const row = element('li', `step ${step.status}`);
+  const body = element('div');
+  body.append(element('div', 'name', stepTitle(step, story.steps)), element('div', 'info', step.role));
+  if (step.status === 'cleared') {
+    row.append(body, element('span', 'info', step.badgeName || '승리'));
+    return row;
+  }
+  if (step.status === 'locked') {
+    row.append(body, element('span', 'info', `Lv.${step.requiredLevel}`));
+    return row;
+  }
+  body.append(element('div', 'info', `포켓몬 ${step.teamSize}마리${step.badgeName ? ` · 이기면 ${step.badgeName}` : ''}`));
+  if (step.missing.length) {
+    body.append(element('div', 'need', `도전하려면: ${step.missing.join(', ')} · 지금 Lv.${story.level}`));
+    row.append(body);
+    return row;
+  }
+  body.append(element('div', 'info', story.callError || '기다리면 찾아오고, 지금 부를 수도 있다.'));
+  const actions = element('div', 'actions');
+  actions.append(actionButton('도전하기', () => send('call-trainer'), { className: 'evolve', disabled: story.callError }));
+  row.append(body, actions);
+  return row;
+}
+
 function render(payload) {
   latest = payload;
   $('notice').hidden = !payload.notice;
   $('notice').textContent = payload.notice || '';
+  const cleared = payload.story.steps.filter(({ status }) => status === 'cleared').length;
+  $('story-title').textContent = payload.story.champion
+    ? '성도지방 챔피언! 모든 도전을 마쳤다.' : `챔피언까지 ${cleared}/${payload.story.steps.length}`;
+  $('steps').replaceChildren(...payload.story.steps.map((step) => storyRow(step, payload.story)));
+  const current = payload.story.steps.find(({ status }) => status === 'current')?.id;
+  if (current !== shownStep) {
+    shownStep = current;
+    document.querySelector('.step.current')?.scrollIntoView({ block: 'center' });
+  }
   const empty = (text) => [element('p', 'empty', text)];
   $('party').replaceChildren(...(payload.party.length
     ? payload.party.map((entry) => pokemonRow(entry, { inBox: false }))

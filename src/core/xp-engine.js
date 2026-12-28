@@ -99,6 +99,14 @@ export function applyEvents(state, events, opts) {
   };
 }
 
+// 야생 레벨이 파트너를 따라 오르면 원작 경험치도 급격히 커져 코딩보다 배틀이 성장을 좌우한다.
+// 파트너가 야생전 한 번에 받는 양은 다음 레벨 필요량의 이 비율까지만 인정한다.
+export const WILD_REWARD_LEVEL_SHARE = 0.05;
+
+export function partnerWildExperience(level, amount) {
+  return Math.min(amount, Math.floor((xpForLevel(level + 1) - xpForLevel(level)) * WILD_REWARD_LEVEL_SHARE));
+}
+
 // AI-GENERATED: 야생전 보상은 에이전트 활동 일일 상한과 분리해 총 XP에 직접 반영한다.
 export function applyBattleExperience(state, amount) {
   const gain = Math.max(0, Math.floor(Number(amount) || 0));

@@ -2,6 +2,7 @@
 export const BATTLE_ACTION_MS = 1700;
 export const BATTLE_IMPACT_MS = 700;
 export const BATTLE_DETAIL_MS = 350;
+export const TRAINER_WIN_LINE_MS = 2200; // 진 트레이너의 대사를 읽는 시간
 
 const ACTION_KINDS = new Set(['move', 'unable', 'switch', 'item', 'ball']);
 // 볼이 한 번 흔들리는 시간. battle-window.html의 ball-shake 애니메이션 길이와 맞춘다.

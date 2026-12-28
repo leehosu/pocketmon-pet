@@ -105,10 +105,10 @@ describe('items from coding', () => {
 describe('pokedex', () => {
   it('lists only obtainable species and counts the partner line up to its stage', () => {
     const state = { ...defaultState(), hatched: true, species: 'fire', stage: 1 };
-    state.collection = { ...state.collection, seen: [16, 123] };
+    state.collection = { ...state.collection, seen: [16, 154] };
     const status = Object.fromEntries(pokedexEntries(state).map((entry) => [entry.speciesId, entry.status]));
     expect(status).toMatchObject({ 155: 'caught', 156: 'caught', 157: 'unknown', 16: 'seen', 19: 'unknown' });
-    expect(status[123]).toBeUndefined(); // 스라크는 관장전에서만 만난다
+    expect(status[154]).toBeUndefined(); // 다른 파트너 계열은 만나도 얻을 수 없다
     expect(status[152]).toBeUndefined(); // 다른 파트너 계열은 얻을 수 없다
   });
 });

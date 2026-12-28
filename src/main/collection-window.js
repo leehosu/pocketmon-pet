@@ -1,4 +1,4 @@
-// AI-GENERATED: 파티·박스, 도감, 가방을 보여주고 정리하는 창.
+// AI-GENERATED: 스토리, 파티·박스, 도감, 가방을 보여주고 정리하는 창.
 import { BrowserWindow } from 'electron';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +7,8 @@ import {
   levelForExperience, moveToBox, moveToParty, movesForLevel, partyPokemon, pokedexEntries, releasePokemon, speciesName,
 } from '../core/collection.js';
 import { getGen2Species } from '../core/gen2-data.js';
-import { gen2SkillsForStage } from '../core/gsc-moves.js';
+import { partnerBattleMoves } from '../core/gsc-moves.js';
+import { currentChallenge, isChampion, storySteps } from '../core/league.js';
 import { dataDir } from '../core/paths.js';
 import { dexLine } from '../core/pokeapi.js';
 import { xpForLevel } from '../core/xp-engine.js';
@@ -21,7 +22,9 @@ function progress(xp, floor, ceiling) {
   return Math.max(0, Math.min(1, (xp - floor) / (ceiling - floor)));
 }
 
-export function createCollectionWindow({ getState, updateCollection, partnerSprite }) {
+export function createCollectionWindow({
+  getState, updateCollection, partnerSprite, trainerCallError, callTrainer,
+}) {
   let win = null;
 
   function spriteFor(speciesId) {
@@ -39,7 +42,7 @@ export function createCollectionWindow({ getState, updateCollection, partnerSpri
       level: state.level,
       progress: progress(state.xp, xpForLevel(state.level), xpForLevel(state.level + 1)),
       types: getGen2Species(speciesId).types,
-      moves: gen2SkillsForStage(state.species, stage).map(({ name }) => name),
+      moves: partnerBattleMoves(state.species, stage).map(({ name }) => name),
       sprite: spriteFor(speciesId),
     };
   }
@@ -60,11 +63,32 @@ export function createCollectionWindow({ getState, updateCollection, partnerSpri
     };
   }
 
+  function storyView(state) {
+    const current = currentChallenge(state);
+    return {
+      champion: isChampion(state),
+      level: state.level,
+      callError: current && trainerCallError(),
+      steps: storySteps(state).map(({ challenge, status, missing }) => ({
+        id: challenge.id,
+        name: challenge.name,
+        role: challenge.role,
+        kind: challenge.kind,
+        requiredLevel: challenge.requiredLevel,
+        teamSize: challenge.team.length,
+        badgeName: challenge.badgeName,
+        status,
+        missing,
+      })),
+    };
+  }
+
   function view(notice = null) {
     const state = getState();
     const { collection } = state;
     return {
       notice,
+      story: storyView(state),
       party: [...(state.hatched ? [partnerView(state)] : []), ...partyPokemon(collection).map(companionView)],
       partyFull: collection.party.length >= COMPANION_LIMIT,
       box: boxPokemon(collection).map(companionView),
@@ -94,7 +118,7 @@ export function createCollectionWindow({ getState, updateCollection, partnerSpri
     }
     win = new BrowserWindow({
       width: WIDTH, height: HEIGHT, minWidth: 380, minHeight: 420,
-      title: '포켓몬·도감·가방', backgroundColor: '#f8f8f0', fullscreenable: false,
+      title: '스토리·포켓몬·도감·가방', backgroundColor: '#f8f8f0', fullscreenable: false,
       webPreferences: {
         preload: join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false,
       },
@@ -125,6 +149,7 @@ export function createCollectionWindow({ getState, updateCollection, partnerSpri
     else if (type === 'to-box') updateCollection(moveToBox(collection, id));
     else if (type === 'release') updateCollection(releasePokemon(collection, id));
     else if (type === 'evolve') evolve(id);
+    else if (type === 'call-trainer') refresh(callTrainer());
   }
 
   return {

@@ -31,6 +31,19 @@ export function gen2SkillsForStage(key, stage = 0) {
   return line[Math.max(0, Math.min(2, stage || 0))].map((move) => ({ ...move }));
 }
 
+// 배틀에서는 진화해도 앞 단계 기술을 이어 쓴다. 최대 네 개라 마지막 단계만 직접 고른다.
+const FINAL_STAGE_LOADOUT = Object.freeze({
+  grass: ['razor-leaf', 'body-slam', 'synthesis', 'solar-beam'],
+  fire: ['swift', 'smokescreen', 'flamethrower', 'fire-blast'],
+  water: ['bite', 'ice-punch', 'slash', 'hydro-pump'],
+  electric: ['thunder-wave', 'quick-attack', 'thunderbolt', 'thunder'],
+});
+
+export function partnerBattleMoves(key, stage = 0) {
+  const learned = [0, 1, 2].slice(0, stage + 1).flatMap((each) => gen2SkillsForStage(key, each));
+  return stage < 2 ? learned : FINAL_STAGE_LOADOUT[key].map((slug) => learned.find((move) => move.slug === slug));
+}
+
 export function gen2EffectForMove(key, slug) {
   return GEN2_SKILLS_BY_KEY[key]?.flat().find((move) => move.slug === slug)?.effect || null;
 }
@@ -42,13 +55,33 @@ const FALLBACK_EFFECT_BY_TYPE = Object.freeze({
   electric: 'gsc_thundershock',
   ice: 'gsc_ice_punch',
   dark: 'gsc_bite',
+  ghost: 'gsc_bite',
+  poison: 'gsc_poisonpowder',
+  psychic: 'gsc_swift',
+  dragon: 'gsc_flamethrower',
+  fighting: 'gsc_body_slam',
+  ground: 'gsc_body_slam',
+  rock: 'gsc_body_slam',
+  steel: 'gsc_slash',
+  bug: 'gsc_slash',
+  flying: 'gsc_slash',
   normal: 'gsc_quick_attack',
 });
 
-// AI-GENERATED: 야생 포켓몬 기술도 기존 Gold 타일 이펙트로 표현한다.
+function statusMoveEffect(effect = '') {
+  if (/HEAL|MOONLIGHT|MORNING_SUN/.test(effect)) return 'gsc_synthesis';
+  if (/SLEEP|CONFUSE|ATTRACT|SWAGGER/.test(effect)) return 'gsc_sweet_kiss';
+  if (/PARALYZE/.test(effect)) return 'gsc_thunder_wave';
+  if (/POISON|TOXIC|LEECH_SEED|SPIKES/.test(effect)) return 'gsc_poisonpowder';
+  if (/_DOWN|CURSE|MEAN_LOOK|FORCE_SWITCH|ENCORE/.test(effect)) return 'gsc_scary_face';
+  return 'gsc_light_screen';
+}
+
+// AI-GENERATED: 전용 연출이 없는 기술은 타입과 성격이 비슷한 Gold 타일 이펙트로 표현한다.
 export function gen2BattleEffectForMove(move) {
   if (!move) return null;
   const exact = Object.values(GEN2_SKILLS_BY_KEY).flat(2)
     .find((entry) => entry.slug === move.slug)?.effect;
-  return exact || FALLBACK_EFFECT_BY_TYPE[move.type] || 'gsc_quick_attack';
+  if (exact) return exact;
+  return move.power === 0 ? statusMoveEffect(move.effect) : FALLBACK_EFFECT_BY_TYPE[move.type] || 'gsc_quick_attack';
 }
