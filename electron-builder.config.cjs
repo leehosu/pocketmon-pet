@@ -16,6 +16,7 @@ module.exports = {
   },
   files: [
     'src/**/*',
+    'hook/pocketmon-hook.sh',
     'package.json',
   ],
   mac: {
