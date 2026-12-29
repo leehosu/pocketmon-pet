@@ -1,5 +1,5 @@
 import { loadSpriteCutout } from './sprite-alpha.js';
-import { PokegoldAnimationRenderer, pokegoldBattleLayout } from './pokegold-anim-renderer.js';
+import { PokegoldAnimationRenderer, pokegoldAimedLayout, pokegoldBattleLayout } from './pokegold-anim-renderer.js';
 import { PokegoldAnimationVM } from './pokegold-anim-vm.js';
 
 // Gold 기술은 pret/pokegold VM으로, 부화/진화 연출은 기존 canvas 애니메이션으로 재생한다.
@@ -8,6 +8,11 @@ import { PokegoldAnimationVM } from './pokegold-anim-vm.js';
   const effect = query.get('effect') || 'leaf';
   const spriteSource = query.get('sprite');
   const useBattleLayout = query.get('layout') === 'battle';
+  // 상세 패널에서 쓴 기술: 메인이 펫·마우스 좌표를 계속 보내고, fire가 오면 그 자리로 발사한다.
+  const isAimed = query.get('layout') === 'aimed';
+  const aimMs = Number(query.get('aimMs')) || 0;
+  let aim = null;
+  if (isAimed) window.pkmn.onSkillAim((next) => { aim = next; });
   const battleActor = query.get('actor') || 'player';
   const isPreview = query.get('preview') === '1';
   const frozenFrame = query.has('frame') ? Math.max(0, Number(query.get('frame')) || 0) : null;
@@ -312,9 +317,40 @@ import { PokegoldAnimationVM } from './pokegold-anim-vm.js';
     }
   }
 
+  // 네 귀퉁이 꺾쇠가 발사 순간까지 마우스 쪽으로 조여든다.
+  function drawReticle({ x, y }, progress) {
+    const unit = 4;
+    const reach = Math.round(44 - 24 * progress);
+    const arm = unit * 3;
+    ctx.save();
+    ctx.translate(Math.round(x), Math.round(y));
+    for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      ctx.save();
+      ctx.scale(sx, sy);
+      for (const [color, grow] of [['#17202a', 2], ['#f8c838', 0]]) {
+        ctx.fillStyle = color;
+        ctx.fillRect(reach - arm - grow, reach - unit - grow, arm + grow * 2, unit + grow * 2);
+        ctx.fillRect(reach - unit - grow, reach - arm - grow, unit + grow * 2, arm + grow * 2);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  let aimStartTs = null;
+
   function frame(ts) {
     if (isPokegold && !pokegoldReady) {
       ctx.clearRect(0, 0, W, H);
+      requestAnimationFrame(frame);
+      return;
+    }
+    if (isAimed && !aim?.fire) {
+      ctx.clearRect(0, 0, W, H);
+      if (aim) {
+        aimStartTs ??= ts;
+        drawReticle(aim.target, Math.min(1, (ts - aimStartTs) / aimMs));
+      }
       requestAnimationFrame(frame);
       return;
     }
@@ -327,7 +363,9 @@ import { PokegoldAnimationVM } from './pokegold-anim-vm.js';
     if (isPokegold) {
       const targetFrame = frozenFrame ?? Math.floor(elapsed * 60 / 1000);
       const state = pokegoldVm.seek(targetFrame);
-      const layout = useBattleLayout ? pokegoldBattleLayout(W, H, battleActor === 'enemy') : null;
+      const layout = isAimed
+        ? pokegoldAimedLayout(W, H, effect, aim.user, aim.target)
+        : useBattleLayout ? pokegoldBattleLayout(W, H, battleActor === 'enemy') : null;
       pokegoldRenderer.render(ctx, state, { pokemonSprite, width: W, height: H, layout });
       document.documentElement.dataset.pokegoldFrame = String(state.frame);
       document.documentElement.dataset.pokegoldDone = String(state.done);

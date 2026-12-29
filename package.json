@@ -1,7 +1,7 @@
 {
   "name": "pocketmon-pet",
   "productName": "Pocketmon Pet",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A Pokemon Gold-style desktop pet that grows while you code",
   "author": "leehosu",
   "private": true,

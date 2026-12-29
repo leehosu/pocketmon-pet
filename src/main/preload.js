@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('pkmn', {
   moveWindowBy: (dx, dy) => ipcRenderer.send('pkmn:move-window', { dx, dy }),
   setDetail: (open) => ipcRenderer.send('pkmn:set-detail', !!open),
   playSkill: (effect) => ipcRenderer.send('pkmn:play-skill', String(effect)),
+  onSkillAim: (cb) => ipcRenderer.on('skill-aim', (_e, payload) => cb(payload)),
+  onSkillFire: (cb) => ipcRenderer.on('skill-fire', (_e, payload) => cb(payload)),
   hatch: () => ipcRenderer.send('pkmn:hatch'),
   evolve: () => ipcRenderer.send('pkmn:evolve'),
   onWildState: (cb) => ipcRenderer.on('wild-state', (_e, payload) => cb(payload)),

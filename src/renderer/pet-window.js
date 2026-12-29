@@ -1,6 +1,7 @@
 import { getFrames } from '../core/sprites/index.js';
 import { PALETTE } from '../core/sprites/palette.js';
 import { drawFrame } from './canvas-render.js';
+import { PokegoldAnimationVM } from './pokegold-anim-vm.js';
 import { xpForLevel, XP_RULES } from '../core/xp-engine.js';
 import { getSpeciesByKey, canEvolve } from '../core/roster.js';
 import { spriteKey } from '../core/sprite-files.js';
@@ -417,7 +418,7 @@ if (typeof window !== 'undefined') {
     toggleDetail();
   });
 
-  // 기술 버튼(상세 패널 내부) 클릭 → 화면 전체 이펙트 재생(메인이 오버레이 창 생성).
+  // 기술 버튼(상세 패널 내부) 클릭 → 패널을 닫고, 메인이 1초 뒤 마우스 위치로 기술을 쏜다.
   // 위임 방식: renderDetail이 innerHTML을 갱신해도 리스너가 유지된다.
   detailEl.addEventListener('click', (e) => {
     if (e.target.closest('[data-open="collection"]')) {
@@ -426,11 +427,34 @@ if (typeof window !== 'undefined') {
     }
     const btn = e.target.closest('[data-effect]');
     if (!btn) return;
+    setDetailOpen(false);
     if (window.pkmn && typeof window.pkmn.playSkill === 'function') {
       window.pkmn.playSkill(btn.dataset.effect);
     }
     playCry(); // 기술 사용 시 울음소리도 함께
   });
+
+  // 전광석화의 사라짐, 누르기의 돌진, 광합성의 번쩍임처럼 포켓몬이 직접 하는 연기를 펫에 입힌다.
+  let performing = null;
+  function performSkill({ effect, mirror }) {
+    const vm = new PokegoldAnimationVM(effect);
+    performing = vm;
+    let startedAt = null;
+    const step = (now) => {
+      if (performing !== vm) return;
+      startedAt ??= now;
+      const { presentation: p, done } = vm.seek(Math.floor((now - startedAt) * 60 / 1000));
+      canvas.style.visibility = done || p.pokemonVisible ? '' : 'hidden';
+      canvas.style.transform = done ? '' : `translate(${mirror ? -p.pokemonX : p.pokemonX}px, ${p.pokemonY}px)`;
+      canvas.style.filter = done ? '' : [
+        `brightness(${p.pokemonBrightness})`, `contrast(${p.pokemonContrast})`,
+        `saturate(${p.pokemonSaturate})`, `invert(${p.pokemonInvert})`,
+      ].join(' ');
+      if (!done) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  window.pkmn?.onSkillFire?.(performSkill);
 
   if (window.pkmn && typeof window.pkmn.onState === 'function') {
     window.pkmn.onState(applyState);

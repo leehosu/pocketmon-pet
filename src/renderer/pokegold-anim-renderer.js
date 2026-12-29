@@ -123,7 +123,42 @@ export function pokegoldBattleLayout(width, height, reverse = false) {
   };
 }
 
-function nativeToScreen(x, y, layout) {
+// 원작 화면은 두 포켓몬 사이가 88px뿐이라 통째로 늘리면 할퀴기 같은 근접 연출까지 벌어진다.
+// 쓰는 쪽·맞는 쪽 주변은 원래 크기로 두고, 이 x 구간을 지나는 동안만 실제 거리를 이동시킨다.
+const FLIGHT = Object.freeze({ startX: 64, endX: 104 });
+const FLIGHT_BY_EFFECT = Object.freeze({
+  // 쓰는 쪽을 넓게 감싸고 돌다가 날아가므로 출발선을 뒤로 민다.
+  gsc_flame_wheel: Object.freeze({ startX: 80, endX: 104 }),
+  gsc_razor_leaf: Object.freeze({ startX: 80, endX: 104 }),
+  // 천사는 날아가지 않고 처음부터 상대 옆에 나타난다.
+  gsc_sweet_kiss: Object.freeze({ startX: 0, endX: 1 }),
+});
+
+// target이 없으면 쓰는 쪽 자리에서만 재생한다(자신에게 쓰는 기술).
+export function pokegoldAimedLayout(width, height, effect, user, target = null) {
+  return {
+    flight: target && (FLIGHT_BY_EFFECT[effect] || FLIGHT),
+    mirror: Boolean(target && target.x < user.x),
+    effectScale: clampedIntegerScale(Math.min(width, height), 180, 5),
+    user,
+    target: target || user,
+  };
+}
+
+function aimedPoint(x, y, { user, target, flight, mirror, effectScale }) {
+  const progress = flight
+    ? Math.max(0, Math.min(1, (x - flight.startX) / (flight.endX - flight.startX))) : 0;
+  const along = (from, to) => from + (to - from) * progress;
+  const offsetX = (x - along(USER_ANCHOR.x, TARGET_ANCHOR.x)) * effectScale;
+  const offsetY = (y - along(USER_ANCHOR.y, TARGET_ANCHOR.y)) * effectScale;
+  return {
+    x: Math.round(along(user.x, target.x) + (mirror ? -offsetX : offsetX)),
+    y: Math.round(along(user.y, target.y) + offsetY),
+  };
+}
+
+export function nativeToScreen(x, y, layout) {
+  if ('flight' in layout) return aimedPoint(x, y, layout);
   return {
     x: Math.round(layout.user.x + (x - USER_ANCHOR.x)
       * (layout.coordinateScaleX ?? layout.coordinateScale)),
@@ -176,7 +211,51 @@ function drawPokemon(renderer, context, state, pokemonSprite, layout) {
   }
 }
 
+// 원작 솔라빔은 (16,-8)px 간격의 고정 마디 네 개다. 어느 방향·거리로도 이어지도록
+// 마디를 조준 방향으로 돌리고, 마디 사이를 같은 그림으로 채운다.
+const BEAM_START_X = 64;
+const BEAM_STEP = Object.freeze({ x: 16, y: -8 });
+const BEAM_SECTIONS = 4;
+const BEAM_CLEARANCE = 60; // 펫 몸통 밖에서 시작한다.
+
+export function aimedBeamPieces({ x, name }, { user, target, effectScale }) {
+  const dx = target.x - user.x;
+  const dy = target.y - user.y;
+  const distance = Math.hypot(dx, dy);
+  const length = Math.max(0, distance - BEAM_CLEARANCE);
+  const angle = Math.atan2(dy, dx) - Math.atan2(BEAM_STEP.y, BEAM_STEP.x);
+  const at = (progress) => {
+    const along = distance ? (distance - length + length * progress) / distance : 0;
+    return { x: user.x + dx * along, y: user.y + dy * along, angle };
+  };
+  if (name === 'BATTLE_ANIM_OBJ_BEAM_TIP') return [at(1)];
+  const section = Math.round((x - BEAM_START_X) / BEAM_STEP.x);
+  const count = Math.max(1, Math.ceil(
+    length / BEAM_SECTIONS / (Math.hypot(BEAM_STEP.x, BEAM_STEP.y) * effectScale),
+  ));
+  return Array.from({ length: count }, (_, index) => at((section + index / count) / BEAM_SECTIONS));
+}
+
 function drawObject(context, state, object, sheets, layout) {
+  if (layout.flight && object.name.startsWith('BATTLE_ANIM_OBJ_BEAM')) {
+    for (const piece of aimedBeamPieces(object, layout)) {
+      context.save();
+      context.translate(piece.x, piece.y);
+      context.rotate(piece.angle);
+      drawTiles(context, state, object, sheets, { x: 0, y: 0 }, layout.effectScale, 1);
+      context.restore();
+    }
+    return;
+  }
+  const anchor = nativeToScreen(
+    object.x + signed8(object.xOffset),
+    object.y + signed8(object.yOffset),
+    layout,
+  );
+  drawTiles(context, state, object, sheets, anchor, layout.effectScale, layout.mirror ? -1 : 1);
+}
+
+function drawTiles(context, state, object, sheets, anchor, scale, facing) {
   const step = object.renderStep;
   if (!step?.oam) return;
   const tiles = POKEGOLD_OAM_SETS[step.oam];
@@ -188,12 +267,6 @@ function drawObject(context, state, object, sheets, layout) {
     state.presentation.objectPaletteMode,
     state.presentation.objectPalettePhase,
   );
-  const anchor = nativeToScreen(
-    object.x + signed8(object.xOffset),
-    object.y + signed8(object.yOffset),
-    layout,
-  );
-  const scale = layout.effectScale;
   const columns = Math.max(1, Math.floor(source.width / 8));
   for (const tile of tiles) {
     const tileX = step.flipX ? -tile.x - 8 : tile.x;
@@ -205,10 +278,10 @@ function drawObject(context, state, object, sheets, layout) {
     context.save();
     context.imageSmoothingEnabled = false;
     context.translate(
-      Math.round(anchor.x + (tileX + 4) * scale),
+      Math.round(anchor.x + facing * (tileX + 4) * scale),
       Math.round(anchor.y + (tileY + 4) * scale),
     );
-    context.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+    context.scale(flipX ? -facing : facing, flipY ? -1 : 1);
     context.drawImage(source, sourceX, sourceY, 8, 8, -4 * scale, -4 * scale, 8 * scale, 8 * scale);
     context.restore();
   }

@@ -13,7 +13,9 @@ import {
   POKEGOLD_SOURCE,
 } from '../src/renderer/pokegold-anim-data.js';
 import { PokegoldAnimationVM } from '../src/renderer/pokegold-anim-vm.js';
-import { pokegoldBattleLayout, pokegoldLayout } from '../src/renderer/pokegold-anim-renderer.js';
+import {
+  aimedBeamPieces, nativeToScreen, pokegoldAimedLayout, pokegoldBattleLayout, pokegoldLayout,
+} from '../src/renderer/pokegold-anim-renderer.js';
 import { POKEGOLD_SUPPORTED_CALLBACKS } from '../src/renderer/pokegold-object-engine.js';
 
 describe('Gold/Silver move roster', () => {
@@ -120,6 +122,45 @@ describe('Gold/Silver move roster', () => {
     const reverse = pokegoldBattleLayout(600, 460, true);
     expect(reverse.user).toEqual(layout.target);
     expect(reverse.target).toEqual(layout.user);
+  });
+
+  it('aims from the pet to the pointer in every direction without stretching the impact', () => {
+    const user = { x: 700, y: 450 };
+    for (const target of [{ x: 1300, y: 80 }, { x: 60, y: 800 }, { x: 700, y: 20 }, { x: 700, y: 450 }]) {
+      const layout = pokegoldAimedLayout(1440, 900, 'gsc_water_gun', user, target);
+      expect(nativeToScreen(48, 84, layout)).toEqual(user);
+      expect(nativeToScreen(136, 56, layout)).toEqual(target);
+      const side = target.x < user.x ? -1 : 1;
+      expect(nativeToScreen(144, 48, layout)).toEqual({ x: target.x + side * 8 * layout.effectScale, y: target.y - 8 * layout.effectScale });
+    }
+  });
+
+  it('moves a projectile steadily from the pet to the pointer', () => {
+    const layout = pokegoldAimedLayout(1440, 900, 'gsc_water_gun', { x: 1300, y: 700 }, { x: 100, y: 100 });
+    const xs = Array.from({ length: 41 }, (_, index) => nativeToScreen(64 + index, 80, layout).x);
+    xs.slice(1).forEach((x, index) => expect(x).toBeLessThan(xs[index]));
+  });
+
+  it('draws Solar Beam without gaps up to the pointer', () => {
+    const user = { x: 700, y: 450 };
+    for (const target of [{ x: 1400, y: 100 }, { x: 20, y: 880 }, { x: 700, y: 10 }, { x: 720, y: 450 }, { ...user }]) {
+      const layout = pokegoldAimedLayout(1440, 900, 'gsc_solarbeam', user, target);
+      const pieces = [
+        ...[64, 80, 96, 112].flatMap((x) => aimedBeamPieces({ name: 'BATTLE_ANIM_OBJ_BEAM', x }, layout)),
+        ...aimedBeamPieces({ name: 'BATTLE_ANIM_OBJ_BEAM_TIP', x: 126 }, layout),
+      ];
+      const segment = Math.hypot(16, 8) * layout.effectScale;
+      pieces.slice(1).forEach((piece, index) => {
+        expect(Math.hypot(piece.x - pieces[index].x, piece.y - pieces[index].y)).toBeLessThanOrEqual(segment + 0.01);
+      });
+      expect(pieces.at(-1).x).toBeCloseTo(target.x);
+      expect(pieces.at(-1).y).toBeCloseTo(target.y);
+    }
+  });
+
+  it('keeps self moves on the pet', () => {
+    const layout = pokegoldAimedLayout(1440, 900, 'gsc_light_screen', { x: 700, y: 450 });
+    expect(nativeToScreen(72, 80, layout)).toEqual({ x: 700 + 24 * layout.effectScale, y: 450 - 4 * layout.effectScale });
   });
 
   it('maps wild moves to exact or type-based Gold effects', () => {
