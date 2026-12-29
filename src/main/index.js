@@ -51,6 +51,7 @@ import {
 } from '../core/collection.js';
 import { getGen2MoveById } from '../core/gen2-data.js';
 import { battleWindowBounds } from '../core/battle-window-bounds.js';
+import { SKILL_AIM_MS, isSelfSkill, skillAim } from '../core/skill-aim.js';
 import { gymLeaderWindowBounds } from '../core/gym-leader-window-bounds.js';
 import {
   CHALLENGES,
@@ -280,8 +281,8 @@ let customSpritesSignature = null;
 
 // 기술 이펙트: 투명·클릭통과 오버레이 창에서 재생한다.
 // 일반 기술은 디스플레이 전체, 배틀 기술은 컴팩트 배틀 창 영역만 사용한다.
-function playSkillEffect(effect, opts, targetBounds) {
-  if (!EFFECT_TYPES.includes(effect)) return;
+function playSkillEffect(effect, opts, targetBounds, leadMs = 0) {
+  if (!EFFECT_TYPES.includes(effect)) return null;
   // 이전 이펙트가 남아 있으면 먼저 정리(중첩 방지).
   if (effectWin && !effectWin.isDestroyed()) { effectWin.close(); }
   effectWin = null;
@@ -296,7 +297,7 @@ function playSkillEffect(effect, opts, targetBounds) {
     transparent: true, backgroundColor: '#00000000', frame: false, hasShadow: false,
     resizable: false, movable: false, minimizable: false, maximizable: false,
     focusable: false, skipTaskbar: true, enableLargerThanScreen: true,
-    webPreferences: { contextIsolation: true },
+    webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false },
   });
   effectWin = win;
   win.setBackgroundColor('#00000000');
@@ -309,7 +310,36 @@ function playSkillEffect(effect, opts, targetBounds) {
   setTimeout(() => {
     if (win && !win.isDestroyed()) win.close();
     if (effectWin === win) effectWin = null;
-  }, duration);
+  }, leadMs + duration);
+  return win;
+}
+
+const AIM_TICK_MS = 16;
+const AIM_LOAD_MARGIN_MS = 1000; // 창이 뜨는 시간만큼 이펙트 끝이 잘리지 않게 여유를 둔다.
+
+// 상세 패널에서 고른 기술: 1초 동안 마우스를 따라 조준한 뒤 펫 자리에서 그곳으로 쏜다.
+function playAimedSkill(effect) {
+  if (!GEN2_EFFECTS.has(effect) || !mainWindow || mainWindow.isDestroyed()) return;
+  const win = playSkillEffect(effect, { layout: 'aimed', aimMs: SKILL_AIM_MS }, null, SKILL_AIM_MS + AIM_LOAD_MARGIN_MS);
+  const self = isSelfSkill(effect);
+  const send = (fire) => {
+    const [x, y] = mainWindow.getPosition();
+    const pet = { x: x + WINDOW_SIZE / 2, y: y + WINDOW_SIZE / 2 };
+    // 메뉴바 때문에 창이 요청한 자리와 다르게 놓일 수 있어 실제 위치로 계산한다.
+    const { user, target } = skillAim(pet, screen.getCursorScreenPoint(), win.getContentBounds());
+    win.webContents.send('skill-aim', { user, target: self ? null : target, fire });
+    if (fire) mainWindow.webContents.send('skill-fire', { effect, mirror: !self && target.x < user.x });
+  };
+  win.webContents.once('did-finish-load', () => {
+    if (self) { send(true); return; }
+    const fireAt = Date.now() + SKILL_AIM_MS;
+    const timer = setInterval(() => {
+      if (win.isDestroyed() || mainWindow.isDestroyed()) { clearInterval(timer); return; }
+      const fire = Date.now() >= fireAt;
+      if (fire) clearInterval(timer);
+      send(fire);
+    }, AIM_TICK_MS);
+  });
 }
 
 function spritesDirPath() { return join(dataDir(), SPRITE_DIR); }
@@ -1455,11 +1485,8 @@ app.whenReady().then(() => {
     mainWindow.setBounds({ x, y, width: w, height: h });
   });
 
-  // 기술 선택 → 현재 디스플레이 전체를 덮는 투명·클릭통과 오버레이 창에서 이펙트 재생.
-  ipcMain.on('pkmn:play-skill', (_e, effect) => {
-    const sprite = state?.species ? spriteDataUrl(state.species, state.stage || 0) : null;
-    playSkillEffect(effect, sprite ? { sprite } : undefined);
-  });
+  // 기술 선택 → 투명·클릭통과 오버레이에서 마우스를 조준해 발사.
+  ipcMain.on('pkmn:play-skill', (_e, effect) => playAimedSkill(effect));
 
   ipcMain.on('pkmn:accept-encounter', (_e, encounterId) => {
     if (!currentEncounter || currentEncounter.id !== encounterId || currentBattle) return;
